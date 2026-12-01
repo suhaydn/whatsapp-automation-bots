@@ -1289,6 +1289,10 @@
           </button>
         </div>
 
+        <button class="btn btn-purple" id="showAutomationsBtn" onclick="showAutomations()" style="margin-top: 4px;">
+          🤖 Ek Otomasyonlar (Video Bildirimi ve Sistem Mesajları)
+        </button>
+
         <button class="btn btn-secondary" id="restartBtn" onclick="triggerRestart(true)" style="margin-top: 4px;">
           🔄 Oturumu Sıfırla
         </button>
@@ -1313,6 +1317,24 @@
   </footer>
 
   <!-- Grup Ayarlari Modal -->
+  <div class="modal-overlay" id="automationsModal">
+    <div class="modal-card" style="max-width: 560px;">
+      <div class="modal-header" style="margin-bottom: 14px;">
+        <div>
+          <h3 style="font-size: 18px; font-weight: 700; color: #fff;">🤖 Ek Otomasyonlar</h3>
+          <p style="font-size: 12px; color: var(--text-muted); margin-top: 3px;">
+            Okuma grubundan bağımsız olarak seçtiğin WhatsApp gruplarına gönderilir. Değişiklikler anında kaydedilir.
+          </p>
+        </div>
+        <button class="btn btn-secondary" style="width: auto; padding: 6px 12px; font-size: 12px;"
+          onclick="document.getElementById('automationsModal').style.display='none'">✕ Kapat</button>
+      </div>
+      <div id="automationsBody" style="display: flex; flex-direction: column; gap: 14px;">
+        <div style="color: var(--text-sub); font-size: 13px;">Yükleniyor...</div>
+      </div>
+    </div>
+  </div>
+
   <div class="modal-overlay" id="groupSettingsModal">
     <div class="modal-card" style="max-width: 550px;">
       <div class="modal-header" style="margin-bottom: 18px;">
@@ -4434,6 +4456,151 @@
     function copyText(text) {
       navigator.clipboard.writeText(text);
       showToast('📋 JID kopyalandı: ' + text);
+    }
+
+    // ===================== EK OTOMASYONLAR =====================
+    let automationState = { settings: null, groups: [] };
+
+    async function showAutomations() {
+      document.getElementById('automationsModal').style.display = 'flex';
+      const body = document.getElementById('automationsBody');
+      body.innerHTML = '<div style="color: var(--text-sub); font-size: 13px;">Yükleniyor...</div>';
+      try {
+        const [settingsRes, groupsRes] = await Promise.all([
+          fetch('/api/automations', { cache: 'no-store' }).then(r => r.json()),
+          fetch('/api/groups', { cache: 'no-store' }).then(r => r.json())
+        ]);
+        if (!settingsRes.success) throw new Error(settingsRes.message || settingsRes.error || 'Ayarlar alınamadı');
+        automationState = {
+          settings: settingsRes.settings,
+          groups: (groupsRes.groups || []).slice().sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'tr'))
+        };
+        renderAutomations();
+      } catch (error) {
+        body.innerHTML = `<div style="color: #fca5a5; font-size: 13px;">⚠️ ${escapeHtml(error.message)}</div>`;
+      }
+    }
+
+    function automationGroupList(prefix, selectedIds) {
+      const groups = automationState.groups;
+      if (!groups.length) {
+        return '<div style="font-size: 12px; color: #fca5a5;">Grup listesi alınamadı. WhatsApp bağlantısının hazır olduğundan emin olun.</div>';
+      }
+      const selected = new Set(selectedIds);
+      const known = new Set(groups.map(g => g.id));
+      const missing = selectedIds.filter(id => !known.has(id));
+      return `<div style="max-height: 170px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; padding: 6px; background: rgba(0,0,0,0.2); border-radius: 8px;">
+        ${groups.map(g => `<label style="display: flex; gap: 8px; align-items: center; font-size: 13px; color: #e2e8f0; cursor: pointer;">
+          <input type="checkbox" data-auto-group="${prefix}" value="${escapeHtml(g.id)}" ${selected.has(g.id) ? 'checked' : ''}> ${escapeHtml(g.name || g.id)}
+        </label>`).join('')}
+        ${missing.length ? `<div style="font-size: 11px; color: #fcd34d;">Botun artık bulunmadığı ${missing.length} grup seçili.</div>` : ''}
+      </div>`;
+    }
+
+    function automationTestSelect(prefix, selectedIds) {
+      const options = automationState.groups.filter(g => selectedIds.includes(g.id));
+      const list = options.length ? options : automationState.groups;
+      return `<div style="display: flex; gap: 6px; align-items: center;">
+        <select id="autoTest_${prefix}" style="flex: 1; min-width: 0; background: rgba(0,0,0,0.3); color: #e2e8f0; border: 1px solid rgba(255,255,255,0.12); border-radius: 8px; padding: 6px; font-size: 12px;">
+          ${list.map(g => `<option value="${escapeHtml(g.id)}">${escapeHtml(g.name || g.id)}</option>`).join('')}
+        </select>
+        <button type="button" class="btn btn-secondary" style="width: auto; padding: 6px 10px; font-size: 12px;" onclick="sendAutomationTest('${prefix}')">Deneme gönder</button>
+      </div>`;
+    }
+
+    function automationToggle(id, checked, onchange) {
+      return `<label class="feature-toggle"><input type="checkbox" id="${id}" ${checked ? 'checked' : ''} onchange="${onchange}"><span class="feature-slider"></span></label>`;
+    }
+
+    function renderAutomations() {
+      const { settings } = automationState;
+      const video = settings.videoNotifications;
+      const card = 'background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.07); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px;';
+      const pad = n => String(n).padStart(2, '0');
+      document.getElementById('automationsBody').innerHTML = `
+        <div style="${card}">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+            <div>
+              <div style="font-size: 14px; font-weight: 600; color: #e2e8f0;">🎬 Yeni Video Bildirimi</div>
+              <div style="font-size: 11px; color: var(--text-sub);">${escapeHtml(video.channels.join(', '))} kanalına yeni video gelince bağlantısı seçili gruplara gider (10 dk'da bir kontrol).</div>
+            </div>
+            ${automationToggle('autoVideoEnabled', video.enabled, "saveVideoAutomation({ enabled: this.checked }, this)")}
+          </div>
+          ${automationGroupList('video', video.groupIds)}
+          ${automationTestSelect('video', video.groupIds)}
+        </div>
+        ${settings.scheduledMessages.map(message => `
+          <div style="${card}">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+              <div style="font-size: 14px; font-weight: 600; color: #e2e8f0;">⏰ ${escapeHtml(message.title || message.id)}</div>
+              ${automationToggle('autoMsgEnabled_' + message.id, message.enabled, `saveMessageAutomation('${message.id}', { enabled: this.checked }, this)`)}
+            </div>
+            <textarea rows="2" style="width: 100%; background: rgba(0,0,0,0.3); color: #e2e8f0; border: 1px solid rgba(255,255,255,0.12); border-radius: 8px; padding: 8px; font-size: 13px; resize: vertical;"
+              onchange="saveMessageAutomation('${message.id}', { text: this.value })">${escapeHtml(message.text)}</textarea>
+            <label style="font-size: 12px; color: var(--text-sub); display: flex; align-items: center; gap: 8px;">Her gün saat
+              <input type="time" value="${pad(message.hour)}:${pad(message.minute)}" style="background: rgba(0,0,0,0.3); color: #e2e8f0; border: 1px solid rgba(255,255,255,0.12); border-radius: 8px; padding: 4px 6px;"
+                onchange="const [h, m] = this.value.split(':').map(Number); saveMessageAutomation('${message.id}', { hour: h, minute: m })">
+            </label>
+            ${automationGroupList('msg_' + message.id, message.groupIds)}
+            ${automationTestSelect('msg_' + message.id, message.groupIds)}
+          </div>`).join('')}
+      `;
+      document.querySelectorAll('#automationsBody input[data-auto-group]').forEach(input => {
+        input.addEventListener('change', () => {
+          const prefix = input.dataset.autoGroup;
+          const ids = [...document.querySelectorAll(`#automationsBody input[data-auto-group="${prefix}"]:checked`)].map(el => el.value);
+          if (prefix === 'video') saveVideoAutomation({ groupIds: ids });
+          else saveMessageAutomation(prefix.slice(4), { groupIds: ids });
+        });
+      });
+    }
+
+    async function putAutomation(url, body) {
+      const res = await fetch(url, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) throw new Error(data.message || data.error || 'Kaydedilemedi');
+      automationState.settings = data.settings;
+      return data;
+    }
+
+    async function saveVideoAutomation(body, toggle) {
+      try {
+        await putAutomation('/api/automations/video', body);
+        showToast('✅ Kaydedildi');
+      } catch (error) {
+        if (toggle) toggle.checked = !toggle.checked;
+        showToast('⚠️ ' + error.message);
+      }
+      renderAutomations();
+    }
+
+    async function saveMessageAutomation(id, body, toggle) {
+      try {
+        await putAutomation(`/api/automations/messages/${encodeURIComponent(id)}`, body);
+        showToast('✅ Kaydedildi');
+      } catch (error) {
+        if (toggle) toggle.checked = !toggle.checked;
+        showToast('⚠️ ' + error.message);
+      }
+      renderAutomations();
+    }
+
+    async function sendAutomationTest(prefix) {
+      const select = document.getElementById('autoTest_' + prefix);
+      const groupId = select?.value;
+      if (!groupId) return;
+      const groupName = select.options[select.selectedIndex]?.text || groupId;
+      if (!confirm(`"${groupName}" grubuna deneme mesajı gönderilecek. Devam edilsin mi?`)) return;
+      const url = prefix === 'video'
+        ? '/api/automations/video/test'
+        : `/api/automations/messages/${encodeURIComponent(prefix.slice(4))}/test`;
+      try {
+        const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ groupId }) });
+        const data = await res.json().catch(() => ({}));
+        showToast(data.success ? '✅ ' + data.message : '⚠️ ' + (data.message || data.error || 'Gönderilemedi'));
+      } catch (error) {
+        showToast('⚠️ ' + error.message);
+      }
     }
 
     function showToast(msg) {
