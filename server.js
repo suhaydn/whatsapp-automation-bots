@@ -41,6 +41,8 @@ const {
   extractParticipantIdentity
 } = require('./whatsappIdentity');
 const { encryptBaileysAuthValue, decryptBaileysAuthValue } = require('./security');
+const youtubeNotifier = require('./youtubeNotifier');
+const customAutomations = require('./customAutomations');
 
 // ============================================================================
 // LOG FİLTRESİ VE HATA YÖNETİMİ (Libsignal / Bad MAC / Noise Gürültüsünü Engelleme)
@@ -2916,6 +2918,61 @@ async function sendLeagueCongratulationsOnce(options = {}) {
   }
 }
 
+// ============================================================================
+// EK OTOMASYONLAR: Yeni video bildirimi ve zamanlanmış sistem mesajları
+// ============================================================================
+
+function isWhatsAppReadyForAutomations() {
+  return Boolean(sock && state.status === 'READY' && isDBEnabled() && getDB());
+}
+
+let customAutomationTail = Promise.resolve();
+let videoNotificationRunning = false;
+
+function scheduleCustomAutomationJobs() {
+  if (isDBEnabled() && getDB()) {
+    getDB().collection(customAutomations.RUNS_COLLECTION)
+      .createIndex({ createdAt: 1 }, { expireAfterSeconds: 60 * 60 * 24 * 60 })
+      .catch(error => console.warn('⚠️ Otomasyon kayıt indeksi oluşturulamadı:', error.message));
+  }
+
+  const messageJob = schedule.scheduleJob({ rule: '* * * * *', tz: 'Europe/Istanbul' }, fireDate => {
+    customAutomationTail = customAutomationTail.then(async () => {
+      if (!isWhatsAppReadyForAutomations()) return;
+      const results = await customAutomations.runScheduledMessages({
+        db: getDB(),
+        configKey: getConfiguredConfigKey(),
+        now: getIstanbulScheduleParts(fireDate),
+        send: (groupId, text) => sock.sendMessage(groupId, { text })
+      });
+      if (results.length) console.log('[ZAMANLAYICI] Zamanlanmış sistem mesajları:', results);
+    }).catch(error => console.error('[ZAMANLAYICI] Zamanlanmış mesaj hatası:', error.message));
+  });
+
+  const videoJob = schedule.scheduleJob({ rule: '*/10 * * * *', tz: 'Europe/Istanbul' }, async () => {
+    if (videoNotificationRunning || !isWhatsAppReadyForAutomations()) return;
+    videoNotificationRunning = true;
+    try {
+      const results = await customAutomations.runVideoNotifications({
+        db: getDB(),
+        configKey: getConfiguredConfigKey(),
+        send: (groupId, text) => sock.sendMessage(groupId, { text })
+      });
+      const sent = results.filter(result => result.sent?.length);
+      if (sent.length) console.log('✅ [Video Bildirimi] Gönderilenler:', sent);
+      results.filter(result => !result.success)
+        .forEach(result => console.error(`❌ [Video Bildirimi] ${result.groupId}:`, result.error));
+    } catch (error) {
+      console.error('❌ [Video Bildirimi] Kontrol hatası:', error.message);
+    } finally {
+      videoNotificationRunning = false;
+    }
+  });
+
+  console.log('✅ Ek otomasyonlar kuruldu: zamanlanmış sistem mesajları (dakikalık) ve yeni video bildirimi (10 dk)');
+  return { messageJob, videoJob };
+}
+
 function scheduleLeagueCongratulationsJob() {
   const job = schedule.scheduleJob('* * * * *', async () => {
     const configs = (await getActiveGroupConfigs())
@@ -3448,6 +3505,7 @@ setPromotionHandler(readingGroupId => {
     scheduleWeeklyReadingReportJob();
     scheduleWeeklyTableImageJob();
     scheduleLeagueCongratulationsJob();
+    scheduleCustomAutomationJobs();
   } catch (wpInitErr) {
     console.error("⚠️ WhatsApp servisi başlatılırken hata:", wpInitErr.message);
   }
@@ -4094,6 +4152,113 @@ app.get('/api/poll-votes/:pollId', async (req, res) => {
 });
 
 // Web Arayüzü (Ana dizindeki index.html sunulur)
+// ============================================================================
+// EK OTOMASYON API'Sİ (/api altında panel girişi gerektirir)
+// ============================================================================
+
+async function getAllowedWhatsAppGroupIds() {
+  const groups = await getWhatsAppGroups();
+  return new Set(groups.map(group => group.id));
+}
+
+function requireAutomationDb(res) {
+  if (isDBEnabled() && getDB()) return true;
+  res.status(503).json({ success: false, message: 'Veritabanı bağlantısı aktif değil.' });
+  return false;
+}
+
+async function updateAutomationSettings(res, mutate) {
+  const db = getDB();
+  const configKey = getConfiguredConfigKey();
+  const current = await customAutomations.getSettings(db, configKey);
+  const result = await mutate(current);
+  if (!result.success) return res.status(result.status || 400).json(result);
+  const saved = await customAutomations.saveSettings(db, configKey, result.settings);
+  return res.json({ success: true, settings: saved });
+}
+
+async function sendAutomationTest(res, groupId, text) {
+  if (!sock || state.status !== 'READY') {
+    return res.status(409).json({ success: false, message: 'WhatsApp istemcisi bağlı veya hazır değil!' });
+  }
+  const selection = await validateWhatsAppGroupSelection(groupId);
+  if (!selection.success) return res.status(selection.status).json(selection);
+  await sock.sendMessage(selection.groupId, { text });
+  return res.json({ success: true, message: 'Deneme mesajı gönderildi.' });
+}
+
+app.get('/api/automations', async (req, res) => {
+  try {
+    if (!requireAutomationDb(res)) return;
+    const settings = await customAutomations.getSettings(getDB(), getConfiguredConfigKey());
+    res.json({ success: true, settings });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+app.put('/api/automations/video', async (req, res) => {
+  try {
+    if (!requireAutomationDb(res)) return;
+    const allowed = req.body?.groupIds !== undefined ? await getAllowedWhatsAppGroupIds() : null;
+    await updateAutomationSettings(res, current => customAutomations.applyVideoChange(current, req.body || {}, allowed));
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+app.post('/api/automations/video/test', limitSensitiveAction({ name: 'automation-test', limit: 6, windowMs: 15 * 60 * 1000 }), async (req, res) => {
+  try {
+    const video = await youtubeNotifier.getLatestVideo();
+    if (!video) return res.status(502).json({ success: false, message: 'YouTube kanalından video bilgisi alınamadı.' });
+    await sendAutomationTest(res, req.body?.groupId, youtubeNotifier.buildVideoMessage(video));
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+app.post('/api/automations/messages', async (req, res) => {
+  try {
+    if (!requireAutomationDb(res)) return;
+    const allowed = req.body?.groupIds !== undefined ? await getAllowedWhatsAppGroupIds() : null;
+    const id = String(req.body?.id || '').trim();
+    await updateAutomationSettings(res, current => customAutomations.applyMessageChange(current, id, req.body || {}, allowed, { create: true }));
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+app.put('/api/automations/messages/:id', async (req, res) => {
+  try {
+    if (!requireAutomationDb(res)) return;
+    const allowed = req.body?.groupIds !== undefined ? await getAllowedWhatsAppGroupIds() : null;
+    await updateAutomationSettings(res, current => customAutomations.applyMessageChange(current, req.params.id, req.body || {}, allowed));
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+app.delete('/api/automations/messages/:id', async (req, res) => {
+  try {
+    if (!requireAutomationDb(res)) return;
+    await updateAutomationSettings(res, current => customAutomations.removeMessage(current, req.params.id));
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+app.post('/api/automations/messages/:id/test', limitSensitiveAction({ name: 'automation-test', limit: 6, windowMs: 15 * 60 * 1000 }), async (req, res) => {
+  try {
+    if (!requireAutomationDb(res)) return;
+    const settings = await customAutomations.getSettings(getDB(), getConfiguredConfigKey());
+    const message = settings.scheduledMessages.find(item => item.id === req.params.id);
+    if (!message) return res.status(404).json({ success: false, message: 'Zamanlanmış mesaj bulunamadı.' });
+    await sendAutomationTest(res, req.body?.groupId, message.text);
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
 app.get('/', (req, res) => {
   res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
   res.set('Pragma', 'no-cache');
