@@ -43,6 +43,7 @@ const {
 const { encryptBaileysAuthValue, decryptBaileysAuthValue } = require('./security');
 const youtubeNotifier = require('./youtubeNotifier');
 const customAutomations = require('./customAutomations');
+const adminAlerts = require('./adminAlerts');
 
 // ============================================================================
 // LOG FİLTRESİ VE HATA YÖNETİMİ (Libsignal / Bad MAC / Noise Gürültüsünü Engelleme)
@@ -345,6 +346,17 @@ function logUndecryptableMessage(msg, upsertType) {
       `🔐 Mesaj çözülemedi (${upsertType}) — grup/sohbet: ${msg.key?.remoteJid}, gönderen: ${sender}, ` +
       `ad: ${msg.pushName || '-'}, neden: ${reason}`
     );
+    const remoteJid = msg.key?.remoteJid;
+    if (remoteJid && remoteJid.endsWith('@g.us')) {
+      resolveGroupConfigForWhatsAppGroup(remoteJid).then(config => {
+        if (!config) return;
+        adminAlerts.onUnprocessedMessage({
+          reason: `Bot mesajın şifresini çözemedi (${reason}). Birkaç kez tekrarlarsa oturum bozulmuş olabilir.`,
+          sender: msg.pushName || sender,
+          key: 'decrypt'
+        });
+      }).catch(() => { });
+    }
   } catch (e) { }
 }
 
@@ -1240,6 +1252,12 @@ async function processReadingMessage(msg) {
     // Sayı içeren kısa mesajlar büyük ihtimalle okuma bildirimidir; neden işlenmediği görünsün.
     if (/\d/.test(text) && text.length <= 40) {
       console.warn(`ℹ️ Okuma mesajı biçimi anlaşılamadı, işlenmedi: ${JSON.stringify(text)} (${msg.pushName || '-'})`);
+      adminAlerts.onUnprocessedMessage({
+        reason: 'Mesaj biçimi anlaşılamadı (ör. "40" veya "dün 40" olmalı)',
+        sender: msg.pushName,
+        text,
+        key: msg.key?.id
+      });
     }
     return;
   }
@@ -1292,6 +1310,12 @@ async function processReadingMessage(msg) {
           `⚠️ Okuma mesajı kaydedilmedi — telefon ve voterLid eşleşmesi bulunamadı ` +
           `(JID: ${participantJid}, LID: ${voterLid || 'YOK'}, neden: ${lidMatch.reason})`
         );
+        adminAlerts.onUnprocessedMessage({
+          reason: 'Gönderen sitedeki bir üyeyle eşleştirilemedi',
+          sender: msg.pushName,
+          text,
+          key: msg.key?.id
+        });
         return;
       }
     }
@@ -1333,6 +1357,12 @@ async function processReadingMessage(msg) {
     console.warn(
       `⚠️ Okuma mesajı kaydedildi ancak uygulanmadı: ${result.syncResult?.reason || parsed.invalidReason || 'pending'}`
     );
+    adminAlerts.onUnprocessedMessage({
+      reason: `Kaydedildi ama siteye işlenmedi (${result.syncResult?.reason || 'beklemede'})`,
+      sender: msg.pushName,
+      text,
+      key: msg.key?.id
+    });
     return;
   }
 
@@ -1653,7 +1683,9 @@ async function initWhatsAppClient(onlyIfSessionExists = false) {
         const statusCode = lastDisconnect?.error?.output?.statusCode;
         const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
         console.warn(`⚠️ WhatsApp bağlantısı kapandı (Kod: ${statusCode}). Yeniden bağlanılacak mı? ${shouldReconnect}`);
-        console.warn(`   ↳ Kapanma ayrıntısı: ${describeDisconnectError(lastDisconnect?.error)}`);
+        const disconnectDetail = describeDisconnectError(lastDisconnect?.error);
+        console.warn(`   ↳ Kapanma ayrıntısı: ${disconnectDetail}`);
+        adminAlerts.onConnectionClosed(statusCode, disconnectDetail, { loggedOut: !shouldReconnect });
 
         state.qrDataUrl = null;
 
@@ -1695,6 +1727,7 @@ async function initWhatsAppClient(onlyIfSessionExists = false) {
           pushname: sock.user?.name || sock.user?.notify || 'Ubuntu'
         };
         console.log('✅ WhatsApp Baileys İstemcisi Hazır! Bağlı Kullanıcı:', state.userInfo.pushname);
+        adminAlerts.onConnectionOpen();
 
         // Botun kendi LID -> Telefon numarası eşleşmesini önbelleğe kaydet
         if (sock.user?.id && sock.user?.lid) {
@@ -3542,6 +3575,11 @@ setPromotionHandler(readingGroupId => {
 (async () => {
   try {
     await connectDB();
+    if (isDBEnabled() && getDB()) {
+      await adminAlerts.loadAlertSettings(getDB(), getConfiguredConfigKey()).catch(e => {
+        console.warn('⚠️ Yönetici bildirim ayarları okunamadı:', e.message);
+      });
+    }
   } catch (dbErr) {
     console.error('⚠️ MongoDB başlatılırken hata:', dbErr.message);
   }
@@ -4301,6 +4339,39 @@ app.post('/api/automations/messages/:id/test', limitSensitiveAction({ name: 'aut
     const message = settings.scheduledMessages.find(item => item.id === req.params.id);
     if (!message) return res.status(404).json({ success: false, message: 'Zamanlanmış mesaj bulunamadı.' });
     await sendAutomationTest(res, req.body?.groupId, message.text);
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+app.get('/api/automations/alerts', async (req, res) => {
+  try {
+    if (!requireAutomationDb(res)) return;
+    const settings = await adminAlerts.loadAlertSettings(getDB(), getConfiguredConfigKey());
+    res.json({ success: true, settings });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+app.put('/api/automations/alerts', async (req, res) => {
+  try {
+    if (!requireAutomationDb(res)) return;
+    const settings = await adminAlerts.saveAlertSettings(getDB(), getConfiguredConfigKey(), req.body || {});
+    res.json({ success: true, settings });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ success: false, message: error.message });
+  }
+});
+
+app.post('/api/automations/alerts/test', limitSensitiveAction({ name: 'automation-test', limit: 6, windowMs: 15 * 60 * 1000 }), async (req, res) => {
+  try {
+    if (!requireAutomationDb(res)) return;
+    const settings = await adminAlerts.loadAlertSettings(getDB(), getConfiguredConfigKey());
+    if (!settings.topic) return res.status(400).json({ success: false, message: 'Önce bir bildirim kanalı adı kaydedin.' });
+    const sent = await adminAlerts.sendTestAlert(settings);
+    if (!sent) return res.status(502).json({ success: false, message: 'Bildirim gönderilemedi.' });
+    res.json({ success: true });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }

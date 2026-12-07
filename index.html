@@ -4457,20 +4457,22 @@
     }
 
     // ===================== EK OTOMASYONLAR =====================
-    let automationState = { settings: null, groups: [] };
+    let automationState = { settings: null, groups: [], alerts: null };
 
     async function showAutomations() {
       document.getElementById('automationsModal').style.display = 'flex';
       const body = document.getElementById('automationsBody');
       body.innerHTML = '<div style="color: var(--text-sub); font-size: 13px;">Yükleniyor...</div>';
       try {
-        const [settingsRes, groupsRes] = await Promise.all([
+        const [settingsRes, groupsRes, alertsRes] = await Promise.all([
           fetch('/api/automations', { cache: 'no-store' }).then(r => r.json()),
-          fetch('/api/groups', { cache: 'no-store' }).then(r => r.json())
+          fetch('/api/groups', { cache: 'no-store' }).then(r => r.json()),
+          fetch('/api/automations/alerts', { cache: 'no-store' }).then(r => r.json()).catch(() => ({}))
         ]);
         if (!settingsRes.success) throw new Error(settingsRes.message || settingsRes.error || 'Ayarlar alınamadı');
         automationState = {
           settings: settingsRes.settings,
+          alerts: alertsRes.success ? alertsRes.settings : null,
           groups: (groupsRes.groups || []).slice().sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'tr'))
         };
         renderAutomations();
@@ -4515,7 +4517,34 @@
       const video = settings.videoNotifications;
       const card = 'background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.07); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px;';
       const pad = n => String(n).padStart(2, '0');
+      const alerts = automationState.alerts;
+      const suggestedTopic = alerts?.topic || ('hisarkapisi-' + Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 8));
+      const alertCard = alerts ? `
+        <div style="${card}">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+            <div>
+              <div style="font-size: 14px; font-weight: 600; color: #e2e8f0;">🔔 Yönetici Bildirimleri (telefon)</div>
+              <div style="font-size: 11px; color: var(--text-sub);">Bot WhatsApp'tan koptuğunda veya bir okuma mesajı işlenemediğinde telefonunuza anlık bildirim gelir. Telefona <b>ntfy</b> uygulamasını kurup aşağıdaki kanal adına abone olun.</div>
+            </div>
+            ${automationToggle('alertsEnabled', alerts.enabled, "saveAlertSettings({ enabled: this.checked, topic: document.getElementById('alertsTopic').value.trim() }, this)")}
+          </div>
+          <label style="font-size: 12px; color: var(--text-sub); display: flex; flex-direction: column; gap: 4px;">Bildirim kanalı adı (gizli tutun, şifre gibidir)
+            <div style="display: flex; gap: 6px;">
+              <input id="alertsTopic" value="${escapeHtml(suggestedTopic)}" style="flex: 1; min-width: 0; background: rgba(0,0,0,0.3); color: #e2e8f0; border: 1px solid rgba(255,255,255,0.12); border-radius: 8px; padding: 6px; font-size: 13px; font-family: monospace;"
+                onchange="saveAlertSettings({ topic: this.value.trim() })">
+              <button type="button" class="btn btn-secondary" style="width: auto; padding: 6px 10px; font-size: 12px;" onclick="copyAlertTopic()">Kopyala</button>
+            </div>
+          </label>
+          <label style="font-size: 12px; color: #e2e8f0; display: flex; gap: 8px; align-items: center;">
+            <input type="checkbox" ${alerts.connection ? 'checked' : ''} onchange="saveAlertSettings({ connection: this.checked }, this)"> Bağlantı koptuğunda / QR gerektiğinde
+          </label>
+          <label style="font-size: 12px; color: #e2e8f0; display: flex; gap: 8px; align-items: center;">
+            <input type="checkbox" ${alerts.unprocessedMessages ? 'checked' : ''} onchange="saveAlertSettings({ unprocessedMessages: this.checked }, this)"> Okuma mesajı işlenmediğinde
+          </label>
+          <button type="button" class="btn btn-secondary" style="width: auto; align-self: flex-start; padding: 6px 10px; font-size: 12px;" onclick="sendAlertTest()">Deneme bildirimi gönder</button>
+        </div>` : '';
       document.getElementById('automationsBody').innerHTML = `
+        ${alertCard}
         <div style="${card}">
           <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
             <div>
@@ -4581,6 +4610,37 @@
         showToast('⚠️ ' + error.message);
       }
       renderAutomations();
+    }
+
+    async function saveAlertSettings(body, toggle) {
+      try {
+        const res = await fetch('/api/automations/alerts', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) throw new Error(data.message || data.error || 'Kaydedilemedi');
+        automationState.alerts = data.settings;
+        showToast('✅ Kaydedildi');
+      } catch (error) {
+        if (toggle) toggle.checked = !toggle.checked;
+        showToast('⚠️ ' + error.message);
+      }
+      renderAutomations();
+    }
+
+    function copyAlertTopic() {
+      const value = document.getElementById('alertsTopic')?.value.trim();
+      if (!value) return;
+      navigator.clipboard.writeText(value);
+      showToast('📋 Kanal adı kopyalandı');
+    }
+
+    async function sendAlertTest() {
+      try {
+        const res = await fetch('/api/automations/alerts/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        const data = await res.json().catch(() => ({}));
+        showToast(data.success ? '✅ Deneme bildirimi gönderildi' : '⚠️ ' + (data.message || data.error || 'Gönderilemedi'));
+      } catch (error) {
+        showToast('⚠️ ' + error.message);
+      }
     }
 
     async function sendAutomationTest(prefix) {

@@ -1,0 +1,224 @@
+'use strict';
+
+/**
+ * Yönetici bildirimleri (ntfy.sh üzerinden telefona anlık bildirim).
+ *
+ * WhatsApp bağlantısı koptuğunda / oturum kapandığında ve bir okuma mesajı
+ * işlenemediğinde yöneticinin telefonuna bildirim gönderir. WhatsApp'a
+ * bağımlı değildir; bot WhatsApp'tan tamamen düşse bile bildirim gider.
+ *
+ * Ayarlar custom_automations dokümanında `adminAlerts` alanında tutulur ve
+ * /api/automations/alerts uç noktalarından açılıp kapatılır.
+ */
+
+const https = require('https');
+
+const SETTINGS_COLLECTION = 'custom_automations';
+const DEFAULT_SERVER = 'https://ntfy.sh';
+const TOPIC_REGEX = /^[A-Za-z0-9_-]{8,64}$/;
+const DISCONNECT_GRACE_MS = 3 * 60 * 1000;
+const DEFAULT_COOLDOWN_MS = 10 * 60 * 1000;
+
+const DEFAULT_ALERT_SETTINGS = Object.freeze({
+  enabled: false,
+  topic: '',
+  connection: true,
+  unprocessedMessages: true
+});
+
+let cachedSettings = { ...DEFAULT_ALERT_SETTINGS };
+const lastSentAt = new Map();
+let disconnectTimer = null;
+let disconnectAlertSent = false;
+
+function normalizeAlertSettings(raw = {}) {
+  const topic = String(raw.topic || '').trim();
+  return {
+    enabled: raw.enabled === true && TOPIC_REGEX.test(topic),
+    topic: TOPIC_REGEX.test(topic) ? topic : '',
+    connection: raw.connection !== false,
+    unprocessedMessages: raw.unprocessedMessages !== false
+  };
+}
+
+function settingsId(configKey) {
+  return String(configKey || 'default');
+}
+
+async function loadAlertSettings(db, configKey) {
+  if (!db) return cachedSettings;
+  const doc = await db.collection(SETTINGS_COLLECTION).findOne(
+    { _id: settingsId(configKey) },
+    { projection: { adminAlerts: 1 } }
+  );
+  cachedSettings = normalizeAlertSettings(doc?.adminAlerts || {});
+  return cachedSettings;
+}
+
+function validationError(message) {
+  const err = new Error(message);
+  err.statusCode = 400;
+  return err;
+}
+
+async function saveAlertSettings(db, configKey, body = {}) {
+  const current = await loadAlertSettings(db, configKey);
+  const next = { ...current };
+  if (body.topic !== undefined) {
+    const topic = String(body.topic || '').trim();
+    if (topic && !TOPIC_REGEX.test(topic)) {
+      throw validationError('Bildirim kanalı adı 8-64 karakter olmalı ve sadece harf, rakam, - ve _ içermelidir.');
+    }
+    next.topic = topic;
+  }
+  for (const key of ['enabled', 'connection', 'unprocessedMessages']) {
+    if (body[key] !== undefined) {
+      if (typeof body[key] !== 'boolean') throw validationError(`${key} true/false olmalıdır.`);
+      next[key] = body[key];
+    }
+  }
+  if (next.enabled && !next.topic) throw validationError('Bildirimleri açmak için önce bir bildirim kanalı adı girin.');
+  await db.collection(SETTINGS_COLLECTION).updateOne(
+    { _id: settingsId(configKey) },
+    { $set: { adminAlerts: next, updatedAt: new Date() } },
+    { upsert: true }
+  );
+  cachedSettings = normalizeAlertSettings(next);
+  return cachedSettings;
+}
+
+function postToNtfy(topic, { title, message, priority = 3, tags = [] }) {
+  const server = String(process.env.ADMIN_ALERT_NTFY_SERVER || DEFAULT_SERVER).replace(/\/+$/, '');
+  const url = new URL(`${server}/${encodeURIComponent(topic)}`);
+  const body = Buffer.from(String(message || '').slice(0, 3500), 'utf8');
+  const headers = {
+    'Content-Type': 'text/plain; charset=utf-8',
+    'Content-Length': body.length,
+    // HTTP başlıkları ASCII olmalı; Türkçe başlık RFC 2047 ile kodlanır.
+    Title: `=?UTF-8?B?${Buffer.from(String(title || 'Bot bildirimi'), 'utf8').toString('base64')}?=`,
+    Priority: String(priority)
+  };
+  if (tags.length) headers.Tags = tags.join(',');
+  return new Promise((resolve, reject) => {
+    const req = https.request(url, { method: 'POST', headers, timeout: 10000 }, res => {
+      res.resume();
+      res.on('end', () => (res.statusCode < 300 ? resolve(true) : reject(new Error(`ntfy HTTP ${res.statusCode}`))));
+    });
+    req.on('timeout', () => req.destroy(new Error('ntfy zaman aşımı')));
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
+/**
+ * Bildirim gönderir. Aynı anahtar için bekleme süresi dolmadan tekrar göndermez.
+ * Hata fırlatmaz; bildirim hatası botun çalışmasını etkilememelidir.
+ */
+async function sendAlert(kind, { key, title, message, priority, tags, cooldownMs = DEFAULT_COOLDOWN_MS, settings = cachedSettings, force = false } = {}) {
+  if (!force) {
+    if (!settings.enabled || !settings.topic) return false;
+    if (kind === 'connection' && !settings.connection) return false;
+    if (kind === 'unprocessed' && !settings.unprocessedMessages) return false;
+  }
+  if (!settings.topic) return false;
+  const dedupeKey = `${kind}:${key || title}`;
+  const now = Date.now();
+  if (!force && cooldownMs > 0 && now - (lastSentAt.get(dedupeKey) || 0) < cooldownMs) return false;
+  lastSentAt.set(dedupeKey, now);
+  try {
+    await module.exports._internal.postToNtfy(settings.topic, { title, message, priority, tags });
+    return true;
+  } catch (err) {
+    console.warn(`⚠️ Yönetici bildirimi gönderilemedi (${kind}): ${err.message}`);
+    return false;
+  }
+}
+
+/** Bağlantı kapandığında çağrılır. 401 (çıkış) hemen, diğerleri 3 dk içinde düzelmezse bildirilir. */
+function onConnectionClosed(statusCode, detail, { loggedOut = false } = {}) {
+  if (loggedOut) {
+    clearTimeout(disconnectTimer);
+    disconnectTimer = null;
+    disconnectAlertSent = true;
+    sendAlert('connection', {
+      key: 'logged-out',
+      title: 'WhatsApp oturumu kapandı, QR gerekiyor',
+      message: `Bot WhatsApp'tan çıkış yaptı (kod ${statusCode}). Okuma mesajları işlenmiyor. Panelden QR okutun.\nAyrıntı: ${detail || '-'}`,
+      priority: 5,
+      tags: ['rotating_light'],
+      cooldownMs: 60 * 1000
+    });
+    return;
+  }
+  if (disconnectTimer) return;
+  disconnectTimer = setTimeout(() => {
+    disconnectTimer = null;
+    disconnectAlertSent = true;
+    sendAlert('connection', {
+      key: 'disconnected',
+      title: 'WhatsApp bağlantısı koptu',
+      message: `Bot 3 dakikadır WhatsApp'a bağlanamıyor (son kod ${statusCode}). Okuma mesajları işlenmiyor.\nAyrıntı: ${detail || '-'}`,
+      priority: 4,
+      tags: ['warning'],
+      cooldownMs: 30 * 60 * 1000
+    });
+  }, DISCONNECT_GRACE_MS);
+  if (typeof disconnectTimer.unref === 'function') disconnectTimer.unref();
+}
+
+/** Bağlantı açıldığında çağrılır; daha önce kopma bildirildiyse "düzeldi" bildirimi gönderir. */
+function onConnectionOpen() {
+  if (disconnectTimer) {
+    clearTimeout(disconnectTimer);
+    disconnectTimer = null;
+  }
+  if (disconnectAlertSent) {
+    disconnectAlertSent = false;
+    sendAlert('connection', {
+      key: 'reconnected',
+      title: 'WhatsApp bağlantısı düzeldi',
+      message: 'Bot yeniden WhatsApp\'a bağlandı. Okuma mesajları tekrar işleniyor.',
+      priority: 3,
+      tags: ['white_check_mark'],
+      cooldownMs: 0
+    });
+  }
+}
+
+/** Bir okuma mesajı işlenemediğinde çağrılır. */
+function onUnprocessedMessage({ reason, sender, text, key }) {
+  const who = sender || 'bilinmeyen üye';
+  return sendAlert('unprocessed', {
+    key: `${key || who}:${reason}`,
+    title: 'Okuma mesajı işlenmedi',
+    message: `${who}${text ? `: "${String(text).slice(0, 80)}"` : ''}\nNeden: ${reason}`,
+    priority: 4,
+    tags: ['warning']
+  });
+}
+
+function sendTestAlert(settings = cachedSettings) {
+  return sendAlert('test', {
+    key: `test:${Date.now()}`,
+    title: 'Deneme bildirimi',
+    message: 'Hisar Kapısı okuma botu bildirimleri bu telefona gelecek.',
+    priority: 3,
+    tags: ['bell'],
+    settings,
+    force: true
+  });
+}
+
+module.exports = {
+  DEFAULT_ALERT_SETTINGS,
+  TOPIC_REGEX,
+  normalizeAlertSettings,
+  loadAlertSettings,
+  saveAlertSettings,
+  sendAlert,
+  sendTestAlert,
+  onConnectionClosed,
+  onConnectionOpen,
+  onUnprocessedMessage,
+  _internal: { lastSentAt, postToNtfy }
+};
