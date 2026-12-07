@@ -1171,6 +1171,8 @@ function normalizePollOptionLabel(optionName) {
  */
 function normalizeReadingText(rawText) {
   return String(rawText)
+    .normalize('NFC') // bazı klavyeler "ü"yü "u + ¨" olarak gönderir; "dün" eşleşsin
+    .replace(/[\u200B-\u200F\u2066-\u2069\uFEFF]/g, '') // görünmez yön/boşluk karakterleri
     .trim()
     .replace(/\s+/g, ' ')
     .toLocaleLowerCase('tr-TR')
@@ -1234,7 +1236,13 @@ async function processReadingMessage(msg) {
   if (!text) return;
 
   const parsed = parseReadingMessage(text);
-  if (!parsed) return;
+  if (!parsed) {
+    // Sayı içeren kısa mesajlar büyük ihtimalle okuma bildirimidir; neden işlenmediği görünsün.
+    if (/\d/.test(text) && text.length <= 40) {
+      console.warn(`ℹ️ Okuma mesajı biçimi anlaşılamadı, işlenmedi: ${JSON.stringify(text)} (${msg.pushName || '-'})`);
+    }
+    return;
+  }
 
   if (parsed.invalidReason) {
     try {
