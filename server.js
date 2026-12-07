@@ -311,6 +311,43 @@ async function loadBaileys() {
   }
 }
 
+/**
+ * Bağlantı kapanma hatasını loglanabilir kısa metne çevirir (kimin kapattığını anlamak için).
+ */
+function describeDisconnectError(error) {
+  if (!error) return 'yok';
+  const parts = [error.message || String(error)];
+  const data = error.data || error.output?.payload?.data;
+  if (data) {
+    try {
+      const tag = data.tag ? `<${data.tag}>` : '';
+      const attrs = data.attrs ? JSON.stringify(data.attrs) : '';
+      const content = Array.isArray(data.content)
+        ? data.content.map(c => `${c?.tag || ''}${c?.attrs ? JSON.stringify(c.attrs) : ''}`).join(',')
+        : '';
+      parts.push([tag, attrs, content].filter(Boolean).join(' '));
+    } catch (e) { }
+  }
+  return parts.filter(Boolean).join(' | ').slice(0, 500);
+}
+
+/**
+ * Şifresi çözülemeyen (CIPHERTEXT) mesajları görünür kılar.
+ * Baileys logger'ı sessiz olduğu için bu hatalar daha önce hiç görünmüyordu.
+ */
+function logUndecryptableMessage(msg, upsertType) {
+  try {
+    const cipherStub = proto?.WebMessageInfo?.StubType?.CIPHERTEXT;
+    if (cipherStub === undefined || msg?.messageStubType !== cipherStub) return;
+    const sender = msg.key?.participant || msg.key?.remoteJid || 'bilinmiyor';
+    const reason = (msg.messageStubParameters || []).join(' ') || 'neden yok';
+    console.warn(
+      `🔐 Mesaj çözülemedi (${upsertType}) — grup/sohbet: ${msg.key?.remoteJid}, gönderen: ${sender}, ` +
+      `ad: ${msg.pushName || '-'}, neden: ${reason}`
+    );
+  } catch (e) { }
+}
+
 // Anket mesajlarını bellekte tutan depo (oy şifre çözümü için zorunlu)
 const messageStore = new Map();
 
@@ -1608,6 +1645,7 @@ async function initWhatsAppClient(onlyIfSessionExists = false) {
         const statusCode = lastDisconnect?.error?.output?.statusCode;
         const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
         console.warn(`⚠️ WhatsApp bağlantısı kapandı (Kod: ${statusCode}). Yeniden bağlanılacak mı? ${shouldReconnect}`);
+        console.warn(`   ↳ Kapanma ayrıntısı: ${describeDisconnectError(lastDisconnect?.error)}`);
 
         state.qrDataUrl = null;
 
@@ -1686,6 +1724,7 @@ async function initWhatsAppClient(onlyIfSessionExists = false) {
     // ================================================================
     sock.ev.on('messages.upsert', async ({ messages: msgs, type }) => {
       for (const msg of msgs) {
+        logUndecryptableMessage(msg, type);
         // 1) Anket oluşturma mesajlarını yakala
         const rawMsg = getRawMessage(msg);
         const pollCreation = rawMsg?.pollCreationMessage || rawMsg?.pollCreationMessageV2 || rawMsg?.pollCreationMessageV3;
