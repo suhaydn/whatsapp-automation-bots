@@ -99,10 +99,21 @@ function postToNtfy(topic, { title, message, priority = 3, tags = [] }) {
     Priority: String(priority)
   };
   if (tags.length) headers.Tags = tags.join(',');
+  // ntfy.sh, Render gibi paylaşımlı sunucu IP'lerinden gelen anonim istekleri
+  // sık sık 429 ile reddeder. Ücretsiz ntfy hesabının erişim anahtarı ile
+  // gönderildiğinde limit IP'ye değil hesaba göre uygulanır.
+  const token = String(process.env.ADMIN_ALERT_NTFY_TOKEN || '').trim();
+  if (token) headers.Authorization = `Bearer ${token}`;
   return new Promise((resolve, reject) => {
     const req = https.request(url, { method: 'POST', headers, timeout: 10000 }, res => {
       res.resume();
-      res.on('end', () => (res.statusCode < 300 ? resolve(true) : reject(new Error(`ntfy HTTP ${res.statusCode}`))));
+      res.on('end', () => {
+        if (res.statusCode < 300) return resolve(true);
+        const hint = res.statusCode === 429 && !token
+          ? ' (ntfy.sh istek limiti; Render ortamına ADMIN_ALERT_NTFY_TOKEN ekleyin)'
+          : res.statusCode === 401 || res.statusCode === 403 ? ' (ntfy erişim anahtarı geçersiz)' : '';
+        reject(new Error(`ntfy HTTP ${res.statusCode}${hint}`));
+      });
     });
     req.on('timeout', () => req.destroy(new Error('ntfy zaman aşımı')));
     req.on('error', reject);

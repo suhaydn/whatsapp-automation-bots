@@ -4370,7 +4370,12 @@ app.post('/api/automations/alerts/test', limitSensitiveAction({ name: 'automatio
     const settings = await adminAlerts.loadAlertSettings(getDB(), getConfiguredConfigKey());
     if (!settings.topic) return res.status(400).json({ success: false, message: 'Önce bir bildirim kanalı adı kaydedin.' });
     const sent = await adminAlerts.sendTestAlert(settings);
-    if (!sent) return res.status(502).json({ success: false, message: 'Bildirim gönderilemedi.' });
+    if (!sent) {
+      const hint = process.env.ADMIN_ALERT_NTFY_TOKEN
+        ? 'Bildirim gönderilemedi. Render loglarında ayrıntı var.'
+        : 'Bildirim gönderilemedi (ntfy istek limiti). Render ortamına ADMIN_ALERT_NTFY_TOKEN eklenmeli.';
+      return res.status(502).json({ success: false, message: hint });
+    }
     res.json({ success: true });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
