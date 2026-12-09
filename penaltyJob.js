@@ -156,7 +156,7 @@ async function runDailyPenaltyCheck({
       });
       await send(groupConfig.groupId, {
         image,
-        mimetype: 'image/png',
+        mimetype: 'image/jpeg',
         caption: maneviyat.penaltyCaption({ level, name: user.name, misses, thresholds })
       });
       await db.collection(NOTICES_COLLECTION).updateOne(

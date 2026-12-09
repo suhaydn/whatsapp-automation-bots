@@ -1,16 +1,14 @@
 'use strict';
 
 /**
- * Ofis Maneviyat ceza görseli: koyu, yağlı boya havasında yatay kart.
- * Solda büyük WANTED / BUSTED yazısı ve isim bandı, sağda siyah beyaz
- * profil fotoğrafı ve üzerinde fırça darbesiyle kırmızı X.
+ * Ofis Maneviyat ceza görseli: assets/penalty-background.jpg şablonu üzerine
+ * solda büyük WANTED / BUSTED yazısı ve isim, sağda siyah beyaz profil
+ * fotoğrafı ve üzerinde assets/penalty-x.png kırmızı X.
  */
 const path = require('path');
 const fs = require('fs');
 const { createCanvas, loadImage, GlobalFonts } = require('@napi-rs/canvas');
 
-const WIDTH = 1600;
-const HEIGHT = 680;
 const FONT_DIR = path.join(__dirname, 'fonts');
 const TITLE_FONT = 'PenaltyCinzel';
 const TEXT_FONT = 'PenaltyInter';
@@ -61,16 +59,6 @@ function gradeRegion(ctx, x, y, w, h, { contrast = 1.15, tint = [0.96, 1.0, 1.0]
   ctx.putImageData(image, x, y);
 }
 
-function addGrain(ctx, rand, amount = 14) {
-  const image = ctx.getImageData(0, 0, WIDTH, HEIGHT);
-  const data = image.data;
-  for (let i = 0; i < data.length; i += 4) {
-    const n = (rand() - 0.5) * amount;
-    data[i] += n; data[i + 1] += n; data[i + 2] += n;
-  }
-  ctx.putImageData(image, 0, 0);
-}
-
 /** Kenarları düzensiz, yarı saydam bir fırça darbesi. */
 function brushStroke(ctx, rand, x1, y1, x2, y2, width, color, bristles = 46, alphaScale = 1) {
   const dx = x2 - x1;
@@ -100,12 +88,8 @@ function brushStroke(ctx, rand, x1, y1, x2, y2, width, color, bristles = 46, alp
 }
 
 function drawSilhouette(ctx, x, y, w, h) {
-  const g = ctx.createLinearGradient(x, y, x, y + h);
-  g.addColorStop(0, '#3a4446');
-  g.addColorStop(1, '#1b2224');
-  ctx.fillStyle = g;
-  ctx.fillRect(x, y, w, h);
-  ctx.fillStyle = '#5d6769';
+  // Zemin şablonu görünsün diye yalnızca siluet çizilir.
+  ctx.fillStyle = 'rgba(170, 186, 180, 0.85)';
   const cx = x + w * 0.55;
   ctx.beginPath();
   ctx.arc(cx, y + h * 0.36, h * 0.17, 0, Math.PI * 2);
@@ -140,6 +124,35 @@ function fitSpacedFont(ctx, text, maxWidth, startSize, family, spacingPx) {
   return size;
 }
 
+// Tasarım şablonu (arka plan) ve fırça X görseli. Koordinatlar şablona göre ayarlıdır.
+const BACKGROUND_PATH = path.join(__dirname, 'assets', 'penalty-background.jpg');
+const X_MARK_PATH = path.join(__dirname, 'assets', 'penalty-x.png');
+const LAYOUT = Object.freeze({
+  width: 1923,
+  height: 818,
+  titleX: 110,
+  titleBaseline: 382,   // siyah fırça izinin ortası
+  titleMaxWidth: 1060,
+  bandTop: 437,
+  bandBottom: 533,
+  bandTextMaxWidth: 1000,
+  subtitleY: 600,
+  footerY: 770,
+  portraitX: 1080,      // sağdaki boş, sisli alan
+  xMarkSize: 560
+});
+let templateCache = null;
+
+async function loadTemplate() {
+  if (templateCache) return templateCache;
+  const [background, xMark] = await Promise.all([
+    fs.existsSync(BACKGROUND_PATH) ? loadImage(BACKGROUND_PATH) : null,
+    fs.existsSync(X_MARK_PATH) ? loadImage(X_MARK_PATH) : null
+  ]);
+  templateCache = { background, xMark };
+  return templateCache;
+}
+
 /**
  * @param {object} p
  * @param {'WANTED'|'BUSTED'} p.level
@@ -147,13 +160,23 @@ function fitSpacedFont(ctx, text, maxWidth, startSize, family, spacingPx) {
  * @param {Buffer|null} p.photo   Profil fotoğrafı (yoksa siluet çizilir)
  * @param {string} [p.subtitle]
  * @param {string} [p.groupName]
- * @returns {Promise<Buffer>} PNG
+ * @returns {Promise<Buffer>} JPEG
  */
 async function renderPenaltyImage({ level, name, photo = null, subtitle = '', groupName = 'Ofis Maneviyat' }) {
   ensureFonts();
+  const L = LAYOUT;
   const rand = seededRandom(`${level}:${name}`);
-  const canvas = createCanvas(WIDTH, HEIGHT);
+  const { background, xMark } = await loadTemplate();
+  const canvas = createCanvas(L.width, L.height);
   const ctx = canvas.getContext('2d');
+
+  // 1) Arka plan şablonu
+  if (background) {
+    ctx.drawImage(background, 0, 0, L.width, L.height);
+  } else {
+    ctx.fillStyle = '#1b2523';
+    ctx.fillRect(0, 0, L.width, L.height);
+  }
 
   let img = null;
   if (photo) {
@@ -164,115 +187,90 @@ async function renderPenaltyImage({ level, name, photo = null, subtitle = '', gr
     }
   }
 
-  // 1) Zemin: fotoğrafın bulanık, koyu ve soğuk tonlu hali
-  ctx.fillStyle = '#121a1b';
-  ctx.fillRect(0, 0, WIDTH, HEIGHT);
-  if (img) {
-    ctx.save();
-    ctx.filter = 'blur(28px)';
-    drawCover(ctx, img, -60, -60, WIDTH + 120, HEIGHT + 120, 0.4);
-    ctx.restore();
-    gradeRegion(ctx, 0, 0, WIDTH, HEIGHT, { contrast: 0.8, tint: [0.82, 0.95, 0.95], lift: -20 });
-  }
-  const shade = ctx.createLinearGradient(0, 0, WIDTH, 0);
-  shade.addColorStop(0, 'rgba(10, 16, 17, 0.88)');
-  shade.addColorStop(0.55, 'rgba(14, 22, 23, 0.72)');
-  shade.addColorStop(1, 'rgba(14, 22, 23, 0.35)');
-  ctx.fillStyle = shade;
-  ctx.fillRect(0, 0, WIDTH, HEIGHT);
-
-  // Zeminde dağınık, soluk fırça izleri
-  for (let i = 0; i < 4; i += 1) {
-    const y = 80 + rand() * (HEIGHT - 160);
-    const x = -100 + rand() * 300;
-    brushStroke(ctx, rand, x, y, x + 700 + rand() * 500, y + (rand() - 0.5) * 60,
-      120 + rand() * 80, 'rgba(150, 175, 172, 1)', 90, 0.12);
-  }
-
-  // 2) Sağda portre, sol kenarı zemine eriyerek
-  const px = 930;
-  const pw = WIDTH - px;
-  const portrait = createCanvas(pw, HEIGHT);
+  // 2) Sağda portre: siyah beyaz, şablonun yeşil-gri tonuna yakın, sol ve alt kenarı zemine eriyerek
+  const px = L.portraitX;
+  const pw = L.width - px;
+  const portrait = createCanvas(pw, L.height);
   const pctx = portrait.getContext('2d');
-  if (img) drawCover(pctx, img, 0, 0, pw, HEIGHT, 0.3);
-  else drawSilhouette(pctx, 0, 0, pw, HEIGHT);
-  gradeRegion(pctx, 0, 0, pw, HEIGHT, { contrast: 1.2, tint: [0.88, 0.98, 0.97], lift: -28 });
+  if (img) drawCover(pctx, img, 0, 0, pw, L.height, 0.3);
+  else drawSilhouette(pctx, 0, 0, pw, L.height);
+  gradeRegion(pctx, 0, 0, pw, L.height, { contrast: 1.15, tint: [0.86, 0.97, 0.92], lift: -22 });
   pctx.globalCompositeOperation = 'destination-out';
-  const fade = pctx.createLinearGradient(0, 0, pw * 0.6, 0);
+  const fade = pctx.createLinearGradient(0, 0, pw * 0.55, 0);
   fade.addColorStop(0, 'rgba(0,0,0,1)');
   fade.addColorStop(1, 'rgba(0,0,0,0)');
   pctx.fillStyle = fade;
-  pctx.fillRect(0, 0, pw * 0.6, HEIGHT);
-  const bottomFade = pctx.createLinearGradient(0, HEIGHT * 0.78, 0, HEIGHT);
+  pctx.fillRect(0, 0, pw * 0.55, L.height);
+  const bottomFade = pctx.createLinearGradient(0, L.height * 0.75, 0, L.height);
   bottomFade.addColorStop(0, 'rgba(0,0,0,0)');
-  bottomFade.addColorStop(1, 'rgba(0,0,0,0.85)');
+  bottomFade.addColorStop(1, 'rgba(0,0,0,0.9)');
   pctx.fillStyle = bottomFade;
-  pctx.fillRect(0, HEIGHT * 0.78, pw, HEIGHT * 0.22);
+  pctx.fillRect(0, L.height * 0.75, pw, L.height * 0.25);
+  const topFade = pctx.createLinearGradient(0, 0, 0, L.height * 0.12);
+  topFade.addColorStop(0, 'rgba(0,0,0,0.6)');
+  topFade.addColorStop(1, 'rgba(0,0,0,0)');
+  pctx.fillStyle = topFade;
+  pctx.fillRect(0, 0, pw, L.height * 0.12);
+  ctx.globalAlpha = 0.92;
   ctx.drawImage(portrait, px, 0);
+  ctx.globalAlpha = 1;
 
-  // Portrenin üzerine fırçayla kırmızı X
-  const cx = px + pw * 0.58;
-  const cy = HEIGHT * 0.46;
-  const r = Math.min(pw, HEIGHT) * 0.36;
-  const red = 'rgba(178, 22, 28, 1)';
-  for (let pass = 0; pass < 2; pass += 1) {
-    brushStroke(ctx, rand, cx - r, cy - r, cx + r, cy + r, 80, red, 110, 0.9);
-    brushStroke(ctx, rand, cx + r, cy - r * 0.95, cx - r * 0.95, cy + r, 80, red, 110, 0.9);
+  // 3) Portrenin üzerine kırmızı X
+  const cx = px + pw * 0.56;
+  const cy = L.height * 0.47;
+  if (xMark) {
+    ctx.globalAlpha = 0.93;
+    ctx.drawImage(xMark, cx - L.xMarkSize / 2, cy - L.xMarkSize / 2, L.xMarkSize, L.xMarkSize);
+    ctx.globalAlpha = 1;
+  } else {
+    const r = L.xMarkSize * 0.4;
+    for (let pass = 0; pass < 2; pass += 1) {
+      brushStroke(ctx, rand, cx - r, cy - r, cx + r, cy + r, 80, 'rgba(160, 14, 18, 1)', 110, 0.9);
+      brushStroke(ctx, rand, cx + r, cy - r, cx - r, cy + r, 80, 'rgba(160, 14, 18, 1)', 110, 0.9);
+    }
   }
 
-  // 3) Başlık
-  const titleX = 80;
-  const titleSpacing = 14;
-  const titleSize = fitSpacedFont(ctx, level, 840, 210, TITLE_FONT, titleSpacing);
-  ctx.font = `${titleSize}px ${TITLE_FONT}`;
+  // 4) Başlık (siyah fırça izinin üzerinde)
   ctx.textBaseline = 'alphabetic';
-  brushStroke(ctx, rand, titleX - 60, 255, titleX + spacedWidth(ctx, level, titleSpacing) + 80, 245,
-    190, 'rgba(6, 10, 10, 1)', 120, 0.8);
+  const titleSpacing = 18;
+  const titleSize = fitSpacedFont(ctx, level, L.titleMaxWidth, 230, TITLE_FONT, titleSpacing);
+  ctx.font = `${titleSize}px ${TITLE_FONT}`;
   ctx.save();
-  ctx.shadowColor = 'rgba(0,0,0,0.75)';
-  ctx.shadowBlur = 18;
+  ctx.shadowColor = 'rgba(0,0,0,0.8)';
+  ctx.shadowBlur = 20;
   ctx.shadowOffsetY = 6;
-  ctx.fillStyle = '#ece6d6';
-  drawSpaced(ctx, level, titleX, 320, titleSpacing);
+  ctx.fillStyle = '#ebe5d3';
+  drawSpaced(ctx, level, L.titleX, L.titleBaseline, titleSpacing);
   ctx.restore();
 
-  // 4) İsim bandı
-  const bandY = 360;
-  const bandH = 104;
-  const bandW = 900;
-  const band = ctx.createLinearGradient(0, 0, bandW + 120, 0);
-  band.addColorStop(0, 'rgba(196, 192, 176, 0.30)');
-  band.addColorStop(0.75, 'rgba(196, 192, 176, 0.22)');
-  band.addColorStop(1, 'rgba(196, 192, 176, 0)');
-  ctx.fillStyle = band;
-  ctx.fillRect(0, bandY, bandW + 120, bandH);
-  ctx.fillStyle = 'rgba(236, 230, 214, 0.55)';
-  ctx.fillRect(0, bandY, bandW, 2);
-  ctx.fillRect(0, bandY + bandH - 2, bandW, 2);
-
+  // 5) İsim (açık renkli bant üzerinde)
   const displayName = String(name || 'Bilinmeyen').toLocaleUpperCase('tr-TR');
-  const nameSpacing = 5;
-  const nameSize = fitSpacedFont(ctx, displayName, bandW - 120, 64, TITLE_FONT, nameSpacing);
+  const nameSpacing = 6;
+  const nameSize = fitSpacedFont(ctx, displayName, L.bandTextMaxWidth, 72, TITLE_FONT, nameSpacing);
   ctx.font = `${nameSize}px ${TITLE_FONT}`;
   ctx.save();
-  ctx.fillStyle = '#f4efe2';
-  ctx.shadowColor = 'rgba(0,0,0,0.6)';
-  ctx.shadowBlur = 8;
-  drawSpaced(ctx, displayName, titleX + 10, bandY + bandH / 2 + nameSize * 0.36, nameSpacing);
+  ctx.shadowColor = 'rgba(0,0,0,0.65)';
+  ctx.shadowBlur = 10;
+  ctx.fillStyle = '#f5f0e3';
+  const bandMid = (L.bandTop + L.bandBottom) / 2;
+  drawSpaced(ctx, displayName, L.titleX + 10, bandMid + nameSize * 0.36, nameSpacing);
   ctx.restore();
 
-  // 5) Alt satırlar
+  // 6) Alt satırlar
   if (subtitle) {
-    ctx.font = `30px ${TEXT_FONT}`;
-    ctx.fillStyle = 'rgba(226, 222, 210, 0.85)';
-    ctx.fillText(subtitle, titleX + 10, bandY + bandH + 62);
+    ctx.save();
+    ctx.font = `34px ${TEXT_FONT}`;
+    ctx.fillStyle = 'rgba(232, 228, 214, 0.88)';
+    ctx.shadowColor = 'rgba(0,0,0,0.6)';
+    ctx.shadowBlur = 6;
+    ctx.fillText(subtitle, L.titleX + 10, L.subtitleY);
+    ctx.restore();
   }
-  ctx.font = `22px ${TITLE_FONT}`;
-  ctx.fillStyle = 'rgba(226, 222, 210, 0.55)';
-  drawSpaced(ctx, String(groupName || '').toLocaleUpperCase('tr-TR'), titleX + 10, HEIGHT - 50, 6);
+  ctx.font = `26px ${TITLE_FONT}`;
+  ctx.fillStyle = 'rgba(232, 228, 214, 0.55)';
+  drawSpaced(ctx, String(groupName || '').toLocaleUpperCase('tr-TR'), L.titleX + 10, L.footerY, 7);
 
-  addGrain(ctx, rand, 12);
-  return canvas.toBuffer('image/png');
+  return canvas.toBuffer('image/jpeg', 92);
 }
 
 module.exports = { renderPenaltyImage };
