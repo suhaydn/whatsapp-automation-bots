@@ -32,14 +32,22 @@ test('haftalık: 7 gün tam → ceza yok; 1 gün eksik → WANTED; 2 gün eksik 
   assert.equal(level(3), 'BUSTED');
 });
 
-test('haftalık: fazla okuma eksik günü telafi eder', () => {
-  const statuses = week({
-    '2026-12-07': double, '2026-12-08': full, '2026-12-09': full, '2026-12-10': full,
-    '2026-12-11': full, '2026-12-12': full
-  });
-  const score = m.weeklyScore({ day: '2026-12-13', statusesByDate: statuses });
-  assert.equal(score.points, 210);
-  assert.equal(m.weeklyPenaltyLevel(score), null);
+test('haftalık: fazla okuma yalnızca bir önceki günü telafi eder', () => {
+  const half = { status: 'okudum', amount: 15, quranPages: 0, cevsenBab: 10, targetMet: false }; // 20 puan
+  const base = { '2026-12-07': full, '2026-12-08': full, '2026-12-09': full, '2026-12-10': full, '2026-12-11': full, '2026-12-12': full, '2026-12-13': full };
+  // Salı 20 puan, Çarşamba 60 puan → Salı'nın 10 puanlık açığı kapanır.
+  const nextDay = m.weeklyScore({ day: '2026-12-13', statusesByDate: week({ ...base, '2026-12-08': half, '2026-12-09': double }) });
+  assert.equal(nextDay.points, 210);
+  // Pazartesi hiç yok, Cuma 60 puan → Pazartesi telafi edilmez (180 → WANTED).
+  const farDay = m.weeklyScore({ day: '2026-12-13', statusesByDate: week({ ...base, '2026-12-07': undefined, '2026-12-11': double }) });
+  assert.equal(farDay.points, 180);
+  assert.equal(m.weeklyPenaltyLevel(farDay), 'WANTED');
+  // Pazartesi hiç yok, Salı 60 puan → Pazartesi tamamen kapanır.
+  const tuesday = m.weeklyScore({ day: '2026-12-13', statusesByDate: week({ ...base, '2026-12-07': undefined, '2026-12-08': double }) });
+  assert.equal(tuesday.points, 210);
+  // Fazla puan haftalık hedefi aşmaz.
+  const allDouble = m.weeklyScore({ day: '2026-12-13', statusesByDate: week(Object.fromEntries(Object.keys(base).map(d => [d, double]))) });
+  assert.equal(allDouble.points, 210);
 });
 
 test('haftalık: küçük açık (bir gün Kuran unutuldu) ceza getirmez', () => {

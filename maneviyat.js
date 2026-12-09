@@ -178,7 +178,8 @@ function penaltyCaption({ level, name, misses, thresholds = DEFAULT_PENALTY_THRE
 
 // ---------------------------------------------------------------------------
 // Haftalık skor: her bölüm günde hedefi 1 kez tamamlarsa 10, 2 kez tamamlarsa 20 puan alır.
-// Günlük hedef 30 puan, haftalık hedef 7 × 30 = 210 puan. Hafta sonunda
+// Günlük hedef 30 puan, haftalık hedef 7 × 30 = 210 puan. Bir günün fazlası yalnızca
+// bir önceki günün açığını kapatır. Hafta sonunda
 // 1 günlük açık (30 puan) ve üstü → WANTED, 2 günden fazla açık (60 puandan fazla) → BUSTED.
 // ---------------------------------------------------------------------------
 const MAX_CATEGORY_MULTIPLIER = 2;
@@ -218,9 +219,15 @@ function weeklyScore({ day, statusesByDate, trackingStartDate = null, userCreate
   if (userCreatedDay && userCreatedDay > start) start = userCreatedDay;
   if (start > day) return { days: 0, points: 0, target: 0, deficit: 0, deficitDays: 0, percent: null };
   const days = daysBetween(start, day);
-  let points = 0;
-  for (const d of days) points += dailyPoints(statusesByDate.get(d));
-  points = roundPoints(points);
+  // Her gün en fazla 30 puan sayılır; fazlası yalnızca bir önceki günün açığını kapatır, artanı yanar.
+  const effective = days.map(d => Math.min(dailyPoints(statusesByDate.get(d)), DAILY_TARGET_POINTS));
+  days.forEach((d, index) => {
+    const surplus = dailyPoints(statusesByDate.get(d)) - DAILY_TARGET_POINTS;
+    if (surplus > 0 && index > 0) {
+      effective[index - 1] += Math.min(surplus, DAILY_TARGET_POINTS - effective[index - 1]);
+    }
+  });
+  const points = roundPoints(effective.reduce((sum, value) => sum + value, 0));
   const target = days.length * DAILY_TARGET_POINTS;
   const deficit = roundPoints(Math.max(target - points, 0));
   return {
