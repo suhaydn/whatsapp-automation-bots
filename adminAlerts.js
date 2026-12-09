@@ -11,6 +11,7 @@
  * /api/automations/alerts uç noktalarından açılıp kapatılır.
  */
 
+const http = require('http');
 const https = require('https');
 
 const SETTINGS_COLLECTION = 'custom_automations';
@@ -30,6 +31,7 @@ let cachedSettings = { ...DEFAULT_ALERT_SETTINGS };
 const lastSentAt = new Map();
 let disconnectTimer = null;
 let disconnectAlertSent = false;
+let lastAlertError = '';
 
 function normalizeAlertSettings(raw = {}) {
   const topic = String(raw.topic || '').trim();
@@ -104,21 +106,67 @@ function postToNtfy(topic, { title, message, priority = 3, tags = [] }) {
   // gönderildiğinde limit IP'ye değil hesaba göre uygulanır.
   const token = String(process.env.ADMIN_ALERT_NTFY_TOKEN || '').trim();
   if (token) headers.Authorization = `Bearer ${token}`;
+  const client = url.protocol === 'http:' ? http : https;
   return new Promise((resolve, reject) => {
-    const req = https.request(url, { method: 'POST', headers, timeout: 10000 }, res => {
-      res.resume();
+    const req = client.request(url, { method: 'POST', headers, timeout: 10000 }, res => {
+      if (res.statusCode < 300) {
+        res.resume();
+        res.on('end', () => resolve(true));
+        return;
+      }
+      const chunks = [];
+      let size = 0;
+      res.on('data', chunk => {
+        if (size < 2048) chunks.push(chunk);
+        size += chunk.length;
+      });
       res.on('end', () => {
-        if (res.statusCode < 300) return resolve(true);
-        const hint = res.statusCode === 429 && !token
-          ? ' (ntfy.sh istek limiti; Render ortamına ADMIN_ALERT_NTFY_TOKEN ekleyin)'
-          : res.statusCode === 401 || res.statusCode === 403 ? ' (ntfy erişim anahtarı geçersiz)' : '';
-        reject(new Error(`ntfy HTTP ${res.statusCode}${hint}`));
+        const err = new Error(describeNtfyError(res.statusCode, Buffer.concat(chunks).toString('utf8'), {
+          token,
+          retryAfter: res.headers['retry-after']
+        }));
+        err.statusCode = res.statusCode;
+        reject(err);
       });
     });
     req.on('timeout', () => req.destroy(new Error('ntfy zaman aşımı')));
     req.on('error', reject);
     req.end(body);
   });
+}
+
+// ntfy hata kodları: https://github.com/binwiederhier/ntfy/blob/main/server/errors.go
+const NTFY_CODE_HINTS = {
+  40101: 'erişim anahtarı geçersiz veya süresi dolmuş',
+  40301: 'bu hesabın bu kanala yazma izni yok (kanal başka hesaba ayrılmış olabilir)',
+  42901: 'kısa sürede çok fazla istek; ücretsiz hesapta limit hâlâ paylaşımlı Render IP\'sine göre işliyor olabilir',
+  42908: 'günlük mesaj kotası doldu',
+  42909: 'bu IP\'den çok fazla hatalı giriş denemesi var; erişim anahtarı yanlış olabilir veya paylaşımlı IP\'deki başkaları yüzünden geçici kilit'
+};
+
+/** ntfy hata yanıtını loglanabilir tek satıra çevirir. Erişim anahtarını asla içermez. */
+function describeNtfyError(statusCode, rawBody, { token = '', retryAfter } = {}) {
+  let code = null;
+  let detail = '';
+  try {
+    const parsed = JSON.parse(rawBody);
+    code = Number(parsed.code) || null;
+    detail = String(parsed.error || '');
+  } catch (_) {
+    detail = String(rawBody || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+  }
+  if (token && detail) detail = detail.split(token).join('***');
+  const auth = !token
+    ? 'anahtar: yok'
+    : `anahtar: var${/^tk_[A-Za-z0-9]+$/.test(token) ? '' : ', biçimi beklenmedik (tk_ ile başlamalı)'}`;
+  const parts = [`ntfy HTTP ${statusCode}`, `[${auth}]`];
+  if (code) parts.push(`kod ${code}`);
+  if (detail) parts.push(`"${detail}"`);
+  if (retryAfter) parts.push(`tekrar dene: ${retryAfter} sn`);
+  let hint = NTFY_CODE_HINTS[code] || '';
+  if (!hint && statusCode === 429 && !token) hint = 'ntfy.sh istek limiti; Render ortamına ADMIN_ALERT_NTFY_TOKEN ekleyin';
+  if (!hint && (statusCode === 401 || statusCode === 403)) hint = 'ntfy erişim anahtarı geçersiz veya izin yok';
+  return hint ? `${parts.join(' ')} (${hint})` : parts.join(' ');
 }
 
 /**
@@ -138,8 +186,10 @@ async function sendAlert(kind, { key, title, message, priority, tags, cooldownMs
   lastSentAt.set(dedupeKey, now);
   try {
     await module.exports._internal.postToNtfy(settings.topic, { title, message, priority, tags });
+    lastAlertError = '';
     return true;
   } catch (err) {
+    lastAlertError = err.message;
     console.warn(`⚠️ Yönetici bildirimi gönderilemedi (${kind}): ${err.message}`);
     return false;
   }
@@ -231,5 +281,6 @@ module.exports = {
   onConnectionClosed,
   onConnectionOpen,
   onUnprocessedMessage,
-  _internal: { lastSentAt, postToNtfy }
+  getLastAlertError: () => lastAlertError,
+  _internal: { lastSentAt, postToNtfy, describeNtfyError }
 };

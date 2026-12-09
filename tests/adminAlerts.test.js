@@ -1,7 +1,9 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const http = require('node:http');
 const alerts = require('../adminAlerts');
+const realPostToNtfy = alerts._internal.postToNtfy;
 
 function fakeDb() {
   const docs = new Map();
@@ -66,4 +68,68 @@ test('kısa kopmalar (3 dk içinde düzelen) bildirim üretmez', async () => {
   alerts.onConnectionOpen();
   await new Promise(r => setImmediate(r));
   assert.equal(sent.length, 0);
+});
+
+function withNtfyServer(status, body, fn) {
+  return new Promise((resolve, reject) => {
+    const seen = [];
+    const server = http.createServer((req, res) => {
+      seen.push({ url: req.url, auth: req.headers.authorization || '' });
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(status, { 'Content-Type': 'application/json', 'Retry-After': '30' });
+        res.end(body);
+      });
+    });
+    server.listen(0, '127.0.0.1', async () => {
+      const prevServer = process.env.ADMIN_ALERT_NTFY_SERVER;
+      process.env.ADMIN_ALERT_NTFY_SERVER = `http://127.0.0.1:${server.address().port}`;
+      try { resolve(await fn(seen)); } catch (e) { reject(e); } finally {
+        if (prevServer === undefined) delete process.env.ADMIN_ALERT_NTFY_SERVER; else process.env.ADMIN_ALERT_NTFY_SERVER = prevServer;
+        server.close();
+      }
+    });
+  });
+}
+
+test('ntfy hatası: anahtar kullanıldığı ve ntfy hata kodu loglanır, anahtar sızmaz', async () => {
+  const prevToken = process.env.ADMIN_ALERT_NTFY_TOKEN;
+  process.env.ADMIN_ALERT_NTFY_TOKEN = 'tk_testtoken123';
+  try {
+    await withNtfyServer(429, JSON.stringify({ code: 42909, http: 429, error: 'limit reached: too many auth failures' }), async seen => {
+      const err = await realPostToNtfy('hisarkapisi-abc12345', { title: 'T', message: 'M' }).then(() => null, e => e);
+      assert.ok(err);
+      assert.equal(seen[0].auth, 'Bearer tk_testtoken123');
+      assert.equal(seen[0].url, '/hisarkapisi-abc12345');
+      assert.match(err.message, /ntfy HTTP 429 \[anahtar: var\] kod 42909/);
+      assert.match(err.message, /too many auth failures/);
+      assert.match(err.message, /tekrar dene: 30 sn/);
+      assert.doesNotMatch(err.message, /tk_testtoken123/);
+    });
+  } finally {
+    if (prevToken === undefined) delete process.env.ADMIN_ALERT_NTFY_TOKEN; else process.env.ADMIN_ALERT_NTFY_TOKEN = prevToken;
+  }
+});
+
+test('ntfy hatası: anahtar yoksa öyle belirtilir ve test hatası panele aktarılır', async () => {
+  const prevToken = process.env.ADMIN_ALERT_NTFY_TOKEN;
+  delete process.env.ADMIN_ALERT_NTFY_TOKEN;
+  alerts._internal.postToNtfy = realPostToNtfy;
+  alerts._internal.lastSentAt.clear();
+  try {
+    await withNtfyServer(429, JSON.stringify({ code: 42901, http: 429, error: 'limit reached: too many requests' }), async seen => {
+      const ok = await alerts.sendTestAlert({ ...alerts.DEFAULT_ALERT_SETTINGS, topic: 'hisarkapisi-abc12345' });
+      assert.equal(ok, false);
+      assert.equal(seen[0].auth, '');
+      assert.match(alerts.getLastAlertError(), /\[anahtar: yok\] kod 42901/);
+    });
+  } finally {
+    if (prevToken !== undefined) process.env.ADMIN_ALERT_NTFY_TOKEN = prevToken;
+  }
+});
+
+test('beklenmedik anahtar biçimi uyarılır', () => {
+  const msg = alerts._internal.describeNtfyError(401, '{"code":40101,"error":"unauthorized"}', { token: 'abc' });
+  assert.match(msg, /tk_ ile başlamalı/);
+  assert.match(msg, /kod 40101/);
 });
