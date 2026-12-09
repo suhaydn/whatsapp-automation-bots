@@ -9,6 +9,7 @@ const { MongoClient, ObjectId } = require('mongodb');
 const { randomUUID, createHash } = require('crypto');
 const bcrypt = require('bcryptjs');
 const { createReadingSync } = require('./readingSync');
+const adminAlerts = require('./adminAlerts');
 const { normalizeVoterLid, voterLidVariants } = require('./whatsappIdentity');
 let readingSync = null;
 let promotionHandler = () => {};
@@ -82,6 +83,11 @@ async function connectDB() {
       getGroupConfig: async ({ groupId, readingGroupId, configKey }) =>
         findGroupConfigByPair(groupId, readingGroupId, configKey),
       clearUnresolvedVoterLid: async data => deleteUnresolvedVoterLid(data),
+      onPollVoteIssue: ({ vote, reason }) => adminAlerts.onPollVoteNotProcessed({
+        sender: vote?.pushName || vote?.voterPhone || '',
+        reason,
+        groupName: vote?.readingGroupId || ''
+      }),
       getScope: async () => {
         const configKey = getConfigKey();
         if (!configKey) return null;

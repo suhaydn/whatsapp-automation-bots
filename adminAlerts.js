@@ -370,6 +370,43 @@ function onUnprocessedMessage({ reason, sender, text, key }) {
   });
 }
 
+const POLL_VOTE_REASON_TEXT = Object.freeze({
+  user_not_found: 'Oy veren kişi sitedeki bir üyeyle eşleşmedi (numarası sitede kayıtlı olmayabilir)',
+  ambiguous_phone: 'Aynı telefon numarası sitede birden fazla üyede kayıtlı',
+  ambiguous_voter_lid: 'WhatsApp kimliği sitede birden fazla üyeyle eşleşti',
+  ambiguous_identity: 'Oy veren kişi birden fazla üyeyle eşleşti',
+  ambiguous_push_name: 'Aynı isimde birden fazla üye var',
+  missing_identity: 'Oy verenin numarası/kimliği okunamadı',
+  user_create_failed: 'Otomatik üye ekleme başarısız oldu',
+  invalid_date: 'Anketin tarihi anlaşılamadı'
+});
+
+/** Bir anket oyu siteye işlenemediğinde çağrılır. */
+function onPollVoteNotProcessed({ sender, reason, groupName }) {
+  const who = sender || 'bilinmeyen üye';
+  const rawReason = String(reason || 'bilinmeyen');
+  const reasonText = POLL_VOTE_REASON_TEXT[rawReason] ||
+    (rawReason.startsWith('sync_failed') ? `Birkaç denemeden sonra siteye yazılamadı (${rawReason.slice(13) || 'hata'})` : rawReason);
+  return sendAlert('unprocessed', {
+    key: `vote:${who}:${rawReason}`,
+    title: 'Anket oyu siteye işlenmedi',
+    message: `${who}${groupName ? ` (${groupName})` : ''}\nNeden: ${reasonText}`,
+    priority: 4,
+    tags: ['warning']
+  });
+}
+
+/** Zamanlanmış bir gönderim (anket, ceza görseli vb.) başarısız olduğunda çağrılır. */
+function onAutomationFailure({ label, groupName, reason }) {
+  return sendAlert('automation', {
+    key: `${label}:${groupName || ''}:${reason || ''}`,
+    title: `${label || 'Otomatik gönderim'} başarısız`,
+    message: `${groupName ? `Grup: ${groupName}\n` : ''}Neden: ${reason || 'bilinmeyen hata'}`,
+    priority: 4,
+    tags: ['warning']
+  });
+}
+
 function sendTestAlert(settings = cachedSettings) {
   return sendAlert('test', {
     key: `test:${Date.now()}`,
@@ -393,6 +430,8 @@ module.exports = {
   onConnectionClosed,
   onConnectionOpen,
   onUnprocessedMessage,
+  onPollVoteNotProcessed,
+  onAutomationFailure,
   getLastAlertError: () => lastAlertError,
   ensureTelegramChat,
   alertChannel,

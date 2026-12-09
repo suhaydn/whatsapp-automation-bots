@@ -17,8 +17,17 @@ function createReadingSync({
   onPromotion = () => {},
   getScope = async () => ({}),
   getGroupConfig = async () => null,
-  clearUnresolvedVoterLid = async () => {}
+  clearUnresolvedVoterLid = async () => {},
+  onPollVoteIssue = () => {}
 }) {
+  // Siteye işlenemeyen anket oylarını yöneticiye bildirmek için (Telegram/ntfy).
+  function reportPollVoteIssue(vote, reason) {
+    try {
+      const selected = Array.isArray(vote?.selectedOptions) ? vote.selectedOptions : [];
+      if (selected.length === 0) return; // geri çekilen oy için bildirim gerekmez
+      void Promise.resolve(onPollVoteIssue({ vote, reason })).catch(() => {});
+    } catch (_) { /* bildirim hatası senkronizasyonu etkilemez */ }
+  }
   const MAX_SYNC_ATTEMPTS = 6;
   function getGroupCollections(groupId) {
     return {
@@ -708,6 +717,7 @@ function createReadingSync({
           }
         }
       );
+      if (collectionName === 'poll_votes') reportPollVoteIssue(vote, outcome.reason);
       return { status: 'ignored', reason: outcome.reason };
     }
 
@@ -769,6 +779,9 @@ function createReadingSync({
     }
 
     await collection.updateOne({ _id: vote._id, ...version }, { $set: setFields });
+    if (exhausted && collectionName === 'poll_votes') {
+      reportPollVoteIssue(vote, `sync_failed: ${setFields.lastSyncError}`);
+    }
   }
 
   function processVote(collectionName, filter) {

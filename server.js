@@ -2406,8 +2406,20 @@ async function dispatchConfigurableMessagingSchedules(fireDate = new Date()) {
         console.log(`[ZAMANLAYICI] ${definition.label} başlatılıyor [${groupConfig.groupId} → ${groupConfig.readingGroupId}]`);
         const result = await definition.worker(groupConfig);
         console.log(`[ZAMANLAYICI] ${definition.label} sonucu [${groupConfig.groupId}]:`, result);
+        if (result && result.success === false) {
+          adminAlerts.onAutomationFailure({
+            label: definition.label,
+            groupName: groupConfig.readingGroupId,
+            reason: result.message || result.error || result.code
+          });
+        }
       } catch (error) {
         console.error(`[ZAMANLAYICI] ${definition.label} hatası [${groupConfig.groupId} → ${groupConfig.readingGroupId}]:`, error);
+        adminAlerts.onAutomationFailure({
+          label: definition.label,
+          groupName: groupConfig.readingGroupId,
+          reason: error.message
+        });
       }
     }
   }
@@ -3049,6 +3061,21 @@ function schedulePenaltyCheckJob() {
     const results = await runForEnabledGroupConfigs('penaltyEnabled', 'Ceza kontrolü',
       groupConfig => runPenaltyCheckForConfig(groupConfig));
     console.log('[ZAMANLAYICI] Ceza kontrolü sonuçları:', JSON.stringify(results));
+    for (const result of results) {
+      const failedSends = (result.sent || []).filter(entry => entry.error);
+      if (result.success === false) {
+        adminAlerts.onAutomationFailure({
+          label: 'Ceza kontrolü',
+          groupName: result.groupConfigId ? String(result.groupConfigId) : '',
+          reason: result.message || result.error
+        });
+      } else if (failedSends.length > 0) {
+        adminAlerts.onAutomationFailure({
+          label: 'Ceza görseli',
+          reason: failedSends.map(entry => `${entry.name}: ${entry.error}`).join('; ')
+        });
+      }
+    }
   });
   console.log('✅ Ofis Maneviyat ceza kontrolü kuruldu: Her gün 02:05 (TSİ)');
   return job;
