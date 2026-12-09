@@ -222,14 +222,28 @@ function postToTelegram(chatId, { title, message }) {
 }
 
 /** Bota kanal adını yazan özel sohbeti bulur (en yenisi). Bulamazsa ''. */
-async function findTelegramChat(topic) {
+async function findTelegramChat(topic, stats = {}) {
   if (!topic) return '';
   const updates = await module.exports._internal.telegramRequest('getUpdates', { allowed_updates: ['message'] });
+  stats.updates = (updates || []).length;
   for (const update of [...(updates || [])].reverse()) {
     const msg = update.message;
     if (msg?.chat?.type === 'private' && String(msg.text || '').includes(topic)) return String(msg.chat.id);
   }
   return '';
+}
+
+async function telegramDiagnostics(stats) {
+  const parts = [`bot ${stats.updates ?? 0} mesaj gördü`];
+  try {
+    const me = await module.exports._internal.telegramRequest('getMe', {});
+    if (me?.username) parts.unshift(`Render'daki anahtar @${me.username} botuna ait`);
+  } catch (_) { /* tanılama isteğe bağlı */ }
+  try {
+    const hook = await module.exports._internal.telegramRequest('getWebhookInfo', {});
+    if (hook?.url) parts.push('botta webhook tanımlı, mesajlar başka yere gidiyor');
+  } catch (_) { /* tanılama isteğe bağlı */ }
+  return parts.join(', ');
 }
 
 /**
@@ -239,12 +253,14 @@ async function findTelegramChat(topic) {
 async function ensureTelegramChat(db, configKey) {
   const settings = await loadAlertSettings(db, configKey);
   if (!telegramToken() || settings.telegramChatId) return { ok: true, settings };
-  const chatId = await findTelegramChat(settings.topic);
+  const stats = {};
+  const chatId = await findTelegramChat(settings.topic, stats);
   if (!chatId) {
+    const diag = await telegramDiagnostics(stats);
     return {
       ok: false,
       settings,
-      error: 'Telegram sohbeti bulunamadı. Telegram\'da botunuzu açın, Başlat\'a basın ve bildirim kanalı adını (Kopyala ile) bota mesaj olarak gönderin, sonra tekrar deneyin.'
+      error: `Telegram sohbeti bulunamadı (${diag}). Telegram'da botunuzu açın, Başlat'a basın ve bildirim kanalı adını (Kopyala ile) bota mesaj olarak gönderin, sonra tekrar deneyin.`
     };
   }
   await db.collection(SETTINGS_COLLECTION).updateOne(

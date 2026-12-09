@@ -192,12 +192,16 @@ test('Telegram: bota kanal adını yazan sohbet bulunur, kaydedilir ve bildirim 
 test('Telegram: sohbet bulunamazsa yol gösteren hata döner; hata mesajında anahtar yok', async () => {
   const db = fakeDb();
   await alerts.saveAlertSettings(db, 'tg2', { topic: 'hisarkapisi-xyz12345', enabled: true });
-  await withTelegramServer(call => (call.url.endsWith('/getUpdates')
-    ? [200, { ok: true, result: [] }]
-    : [400, { ok: false, description: 'Bad Request: chat not found' }]), async () => {
+  await withTelegramServer(call => {
+    if (call.url.endsWith('/getUpdates')) return [200, { ok: true, result: [] }];
+    if (call.url.endsWith('/getMe')) return [200, { ok: true, result: { username: 'deneme_bot' } }];
+    if (call.url.endsWith('/getWebhookInfo')) return [200, { ok: true, result: { url: '' } }];
+    return [400, { ok: false, description: 'Bad Request: chat not found' }];
+  }, async () => {
     const link = await alerts.ensureTelegramChat(db, 'tg2');
     assert.equal(link.ok, false);
     assert.match(link.error, /kanalı adını/);
+    assert.match(link.error, /@deneme_bot botuna ait, bot 0 mesaj gördü/);
     const err = await alerts._internal.postToTelegram('999', { title: 'T', message: 'M' }).then(() => null, e => e);
     assert.match(err.message, /chat not found/);
     assert.doesNotMatch(err.message, /SECRETtoken/);
