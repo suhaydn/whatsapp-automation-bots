@@ -1614,6 +1614,10 @@ async function initWhatsAppClient(onlyIfSessionExists = false) {
       connectTimeoutMs: 60000,
       defaultQueryTimeoutMs: 60000,
       syncFullHistory: false,
+      // Bot durumları (hikâyeleri) kullanmıyor. Loglarda kopmaların çoğu durum
+      // mesajlarının onayında "Stream Errored (ack)" ile oluyordu; bunları hiç işlememek
+      // gereksiz kopma/yeniden bağlanmaları azaltır.
+      shouldIgnoreJid: jid => typeof jid === 'string' && jid.endsWith('@broadcast'),
       getMessage: async (key) => {
         // 1) Önce bellekte ara
         const msg = messageStore.get(key.id);
