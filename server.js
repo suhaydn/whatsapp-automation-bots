@@ -4348,7 +4348,7 @@ app.get('/api/automations/alerts', async (req, res) => {
   try {
     if (!requireAutomationDb(res)) return;
     const settings = await adminAlerts.loadAlertSettings(getDB(), getConfiguredConfigKey());
-    res.json({ success: true, settings });
+    res.json({ success: true, settings, channel: adminAlerts.alertChannel() });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }
@@ -4369,7 +4369,9 @@ app.post('/api/automations/alerts/test', limitSensitiveAction({ name: 'automatio
     if (!requireAutomationDb(res)) return;
     const settings = await adminAlerts.loadAlertSettings(getDB(), getConfiguredConfigKey());
     if (!settings.topic) return res.status(400).json({ success: false, message: 'Önce bir bildirim kanalı adı kaydedin.' });
-    const sent = await adminAlerts.sendTestAlert(settings);
+    const link = await adminAlerts.ensureTelegramChat(getDB(), getConfiguredConfigKey());
+    if (!link.ok) return res.status(400).json({ success: false, message: link.error });
+    const sent = await adminAlerts.sendTestAlert(link.settings);
     if (!sent) {
       const detail = adminAlerts.getLastAlertError();
       const hint = detail

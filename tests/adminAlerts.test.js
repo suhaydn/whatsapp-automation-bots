@@ -133,3 +133,82 @@ test('beklenmedik anahtar biçimi uyarılır', () => {
   assert.match(msg, /tk_ ile başlamalı/);
   assert.match(msg, /kod 40101/);
 });
+
+function withTelegramServer(handler, fn) {
+  return new Promise((resolve, reject) => {
+    const calls = [];
+    const server = http.createServer((req, res) => {
+      let raw = '';
+      req.on('data', c => { raw += c; });
+      req.on('end', () => {
+        const call = { url: req.url, body: raw ? JSON.parse(raw) : {} };
+        calls.push(call);
+        const [status, payload] = handler(call);
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(payload));
+      });
+    });
+    server.listen(0, '127.0.0.1', async () => {
+      const prev = { api: process.env.ADMIN_ALERT_TELEGRAM_API, token: process.env.ADMIN_ALERT_TELEGRAM_TOKEN };
+      process.env.ADMIN_ALERT_TELEGRAM_API = `http://127.0.0.1:${server.address().port}`;
+      process.env.ADMIN_ALERT_TELEGRAM_TOKEN = '123:SECRETtoken';
+      alerts._internal.lastSentAt.clear();
+      try { resolve(await fn(calls)); } catch (e) { reject(e); } finally {
+        for (const [k, v] of [['ADMIN_ALERT_TELEGRAM_API', prev.api], ['ADMIN_ALERT_TELEGRAM_TOKEN', prev.token]]) {
+          if (v === undefined) delete process.env[k]; else process.env[k] = v;
+        }
+        server.close();
+      }
+    });
+  });
+}
+
+test('Telegram: bota kanal adını yazan sohbet bulunur, kaydedilir ve bildirim oraya gider', async () => {
+  const db = fakeDb();
+  await alerts.saveAlertSettings(db, 'tg1', { topic: 'hisarkapisi-abc12345', enabled: true });
+  await withTelegramServer(call => {
+    if (call.url.endsWith('/getUpdates')) {
+      return [200, { ok: true, result: [
+        { update_id: 1, message: { chat: { id: 111, type: 'private' }, text: 'merhaba' } },
+        { update_id: 2, message: { chat: { id: 222, type: 'private' }, text: ' hisarkapisi-abc12345 ' } }
+      ] }];
+    }
+    return [200, { ok: true, result: {} }];
+  }, async calls => {
+    assert.equal(alerts.alertChannel(), 'telegram');
+    const link = await alerts.ensureTelegramChat(db, 'tg1');
+    assert.equal(link.ok, true);
+    assert.equal(link.settings.telegramChatId, '222');
+    assert.equal(db.docs.get('tg1')['adminAlerts.telegramChatId'], '222');
+    const ok = await alerts.sendTestAlert(link.settings);
+    assert.equal(ok, true);
+    const send = calls.find(c => c.url.endsWith('/sendMessage'));
+    assert.equal(send.url, '/bot123:SECRETtoken/sendMessage');
+    assert.equal(send.body.chat_id, '222');
+    assert.match(send.body.text, /Deneme bildirimi/);
+  });
+});
+
+test('Telegram: sohbet bulunamazsa yol gösteren hata döner; hata mesajında anahtar yok', async () => {
+  const db = fakeDb();
+  await alerts.saveAlertSettings(db, 'tg2', { topic: 'hisarkapisi-xyz12345', enabled: true });
+  await withTelegramServer(call => (call.url.endsWith('/getUpdates')
+    ? [200, { ok: true, result: [] }]
+    : [400, { ok: false, description: 'Bad Request: chat not found' }]), async () => {
+    const link = await alerts.ensureTelegramChat(db, 'tg2');
+    assert.equal(link.ok, false);
+    assert.match(link.error, /kanalı adını/);
+    const err = await alerts._internal.postToTelegram('999', { title: 'T', message: 'M' }).then(() => null, e => e);
+    assert.match(err.message, /chat not found/);
+    assert.doesNotMatch(err.message, /SECRETtoken/);
+  });
+});
+
+test('kanal adı değişince kayıtlı Telegram sohbeti sıfırlanır', async () => {
+  const db = fakeDb();
+  db.docs.set('tg3', { _id: 'tg3', adminAlerts: { topic: 'hisarkapisi-abc12345', enabled: true, telegramChatId: '222' } });
+  let s = await alerts.saveAlertSettings(db, 'tg3', { connection: false });
+  assert.equal(s.telegramChatId, '222');
+  s = await alerts.saveAlertSettings(db, 'tg3', { topic: 'hisarkapisi-yeni12345' });
+  assert.equal(s.telegramChatId, '');
+});

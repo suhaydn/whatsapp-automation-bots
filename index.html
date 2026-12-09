@@ -4472,7 +4472,7 @@
         if (!settingsRes.success) throw new Error(settingsRes.message || settingsRes.error || 'Ayarlar alınamadı');
         automationState = {
           settings: settingsRes.settings,
-          alerts: alertsRes.success ? alertsRes.settings : null,
+          alerts: alertsRes.success ? { ...alertsRes.settings, channel: alertsRes.channel || 'ntfy' } : null,
           groups: (groupsRes.groups || []).slice().sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'tr'))
         };
         renderAutomations();
@@ -4524,7 +4524,11 @@
           <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
             <div>
               <div style="font-size: 14px; font-weight: 600; color: #e2e8f0;">🔔 Yönetici Bildirimleri (telefon)</div>
-              <div style="font-size: 11px; color: var(--text-sub);">Bot WhatsApp'tan koptuğunda veya bir okuma mesajı işlenemediğinde telefonunuza anlık bildirim gelir. Telefona <b>ntfy</b> uygulamasını kurup aşağıdaki kanal adına abone olun.</div>
+              <div style="font-size: 11px; color: var(--text-sub);">Bot WhatsApp'tan koptuğunda veya bir okuma mesajı işlenemediğinde telefonunuza anlık bildirim gelir. ${alerts.channel === 'telegram'
+                ? (alerts.telegramChatId
+                  ? '<b>Telegram</b> sohbetine bağlı ✅'
+                  : '<b>Telegram</b>: botunuzu açıp Başlat\'a basın, aşağıdaki kanal adını kopyalayıp bota gönderin, sonra "Deneme bildirimi gönder"e basın.')
+                : 'Telefona <b>ntfy</b> uygulamasını kurup aşağıdaki kanal adına abone olun.'}</div>
             </div>
             ${automationToggle('alertsEnabled', alerts.enabled, "saveAlertSettings({ enabled: this.checked, topic: document.getElementById('alertsTopic').value.trim() }, this)")}
           </div>

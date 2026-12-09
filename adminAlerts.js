@@ -24,7 +24,8 @@ const DEFAULT_ALERT_SETTINGS = Object.freeze({
   enabled: false,
   topic: '',
   connection: true,
-  unprocessedMessages: true
+  unprocessedMessages: true,
+  telegramChatId: ''
 });
 
 let cachedSettings = { ...DEFAULT_ALERT_SETTINGS };
@@ -39,7 +40,8 @@ function normalizeAlertSettings(raw = {}) {
     enabled: raw.enabled === true && TOPIC_REGEX.test(topic),
     topic: TOPIC_REGEX.test(topic) ? topic : '',
     connection: raw.connection !== false,
-    unprocessedMessages: raw.unprocessedMessages !== false
+    unprocessedMessages: raw.unprocessedMessages !== false,
+    telegramChatId: /^-?\d{1,20}$/.test(String(raw.telegramChatId || '')) ? String(raw.telegramChatId) : ''
   };
 }
 
@@ -71,6 +73,7 @@ async function saveAlertSettings(db, configKey, body = {}) {
     if (topic && !TOPIC_REGEX.test(topic)) {
       throw validationError('Bildirim kanalı adı 8-64 karakter olmalı ve sadece harf, rakam, - ve _ içermelidir.');
     }
+    if (topic !== current.topic) next.telegramChatId = '';
     next.topic = topic;
   }
   for (const key of ['enabled', 'connection', 'unprocessedMessages']) {
@@ -169,6 +172,94 @@ function describeNtfyError(statusCode, rawBody, { token = '', retryAfter } = {})
   return hint ? `${parts.join(' ')} (${hint})` : parts.join(' ');
 }
 
+
+// --- Telegram ---------------------------------------------------------------
+// ADMIN_ALERT_TELEGRAM_TOKEN tanımlıysa bildirimler ntfy yerine Telegram botu
+// ile gönderilir. Telegram'ın paylaşımlı IP limiti yoktur. Sohbet kimliği elle
+// girilmez: yönetici bota kanal adını yazar, bot o sohbeti bulup kaydeder.
+
+function telegramToken() {
+  return String(process.env.ADMIN_ALERT_TELEGRAM_TOKEN || '').trim();
+}
+
+function telegramRequest(method, payload) {
+  const token = telegramToken();
+  const base = String(process.env.ADMIN_ALERT_TELEGRAM_API || 'https://api.telegram.org').replace(/\/+$/, '');
+  const url = new URL(`${base}/bot${token}/${method}`);
+  const body = Buffer.from(JSON.stringify(payload || {}), 'utf8');
+  const client = url.protocol === 'http:' ? http : https;
+  const scrub = text => (token ? String(text).split(token).join('***') : String(text));
+  return new Promise((resolve, reject) => {
+    const req = client.request(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Content-Length': body.length },
+      timeout: 10000
+    }, res => {
+      const chunks = [];
+      res.on('data', c => chunks.push(c));
+      res.on('end', () => {
+        let data = null;
+        try { data = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch (_) { /* yok */ }
+        if (res.statusCode < 300 && data?.ok) return resolve(data.result);
+        const desc = scrub(data?.description || `HTTP ${res.statusCode}`);
+        const hint = res.statusCode === 401 || res.statusCode === 404
+          ? ' (ADMIN_ALERT_TELEGRAM_TOKEN hatalı)'
+          : /chat not found|bot was blocked/i.test(desc) ? ' (bota tekrar kanal adını yazın)' : '';
+        const err = new Error(`Telegram ${method}: ${desc}${hint}`);
+        err.statusCode = res.statusCode;
+        reject(err);
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error('Telegram zaman aşımı')));
+    req.on('error', err => reject(new Error(scrub(err.message))));
+    req.end(body);
+  });
+}
+
+function postToTelegram(chatId, { title, message }) {
+  const text = `${title || 'Bot bildirimi'}\n\n${String(message || '')}`.slice(0, 4000);
+  return telegramRequest('sendMessage', { chat_id: chatId, text, disable_web_page_preview: true }).then(() => true);
+}
+
+/** Bota kanal adını yazan özel sohbeti bulur (en yenisi). Bulamazsa ''. */
+async function findTelegramChat(topic) {
+  if (!topic) return '';
+  const updates = await module.exports._internal.telegramRequest('getUpdates', { allowed_updates: ['message'] });
+  for (const update of [...(updates || [])].reverse()) {
+    const msg = update.message;
+    if (msg?.chat?.type === 'private' && String(msg.text || '').includes(topic)) return String(msg.chat.id);
+  }
+  return '';
+}
+
+/**
+ * Telegram açıksa ve sohbet henüz kayıtlı değilse bulmaya çalışır ve kaydeder.
+ * Dönüş: { ok, settings, error }
+ */
+async function ensureTelegramChat(db, configKey) {
+  const settings = await loadAlertSettings(db, configKey);
+  if (!telegramToken() || settings.telegramChatId) return { ok: true, settings };
+  const chatId = await findTelegramChat(settings.topic);
+  if (!chatId) {
+    return {
+      ok: false,
+      settings,
+      error: 'Telegram sohbeti bulunamadı. Telegram\'da botunuzu açın, Başlat\'a basın ve bildirim kanalı adını (Kopyala ile) bota mesaj olarak gönderin, sonra tekrar deneyin.'
+    };
+  }
+  await db.collection(SETTINGS_COLLECTION).updateOne(
+    { _id: settingsId(configKey) },
+    { $set: { 'adminAlerts.telegramChatId': chatId, updatedAt: new Date() } },
+    { upsert: true }
+  );
+  cachedSettings = normalizeAlertSettings({ ...settings, telegramChatId: chatId });
+  return { ok: true, settings: cachedSettings };
+}
+
+function alertChannel() {
+  return telegramToken() ? 'telegram' : 'ntfy';
+}
+
 /**
  * Bildirim gönderir. Aynı anahtar için bekleme süresi dolmadan tekrar göndermez.
  * Hata fırlatmaz; bildirim hatası botun çalışmasını etkilememelidir.
@@ -185,7 +276,12 @@ async function sendAlert(kind, { key, title, message, priority, tags, cooldownMs
   if (!force && cooldownMs > 0 && now - (lastSentAt.get(dedupeKey) || 0) < cooldownMs) return false;
   lastSentAt.set(dedupeKey, now);
   try {
-    await module.exports._internal.postToNtfy(settings.topic, { title, message, priority, tags });
+    if (telegramToken()) {
+      if (!settings.telegramChatId) throw new Error('Telegram sohbeti henüz bağlanmadı (panelden deneme bildirimi gönderin)');
+      await module.exports._internal.postToTelegram(settings.telegramChatId, { title, message });
+    } else {
+      await module.exports._internal.postToNtfy(settings.topic, { title, message, priority, tags });
+    }
     lastAlertError = '';
     return true;
   } catch (err) {
@@ -282,5 +378,7 @@ module.exports = {
   onConnectionOpen,
   onUnprocessedMessage,
   getLastAlertError: () => lastAlertError,
-  _internal: { lastSentAt, postToNtfy, describeNtfyError }
+  ensureTelegramChat,
+  alertChannel,
+  _internal: { lastSentAt, postToNtfy, describeNtfyError, postToTelegram, telegramRequest, findTelegramChat }
 };
