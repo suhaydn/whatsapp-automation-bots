@@ -3830,7 +3830,9 @@ app.post('/api/group-configs/:id/penalty-test', limitSensitiveAction({ name: 'pe
     });
     return res.status(result.success ? 200 : 400).json(result);
   } catch (error) {
-    return res.status(500).json({ success: false, error: error.message });
+    console.error('❌ Ceza deneme görseli gönderilemedi:', error);
+    // 500 yanıtlarında `error` maskeleniyor; panelde gerçek nedenin görünmesi için 400 + message dönülür.
+    return res.status(400).json({ success: false, message: `Deneme gönderilemedi: ${error.message}` });
   }
 });
 

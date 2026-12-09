@@ -217,18 +217,27 @@ async function sendPenaltyTest({
     { level: 'BUSTED', score: { points: 120, target: 210 } }
   ];
   for (const { level, score } of samples) {
-    const image = await renderPenaltyImage({
-      level,
-      name: user.name,
-      photo: photo.buffer,
-      subtitle: `Haftalık skor: ${score.points} / ${score.target}`,
-      groupName
-    });
-    await send(toJid, {
-      image,
-      mimetype: 'image/jpeg',
-      caption: `🧪 DENEME (gruba gönderilmedi)\n\n${maneviyat.weeklyPenaltyCaption({ level, name: user.name, score })}`
-    });
+    let image;
+    try {
+      image = await renderPenaltyImage({
+        level,
+        name: user.name,
+        photo: photo.buffer,
+        subtitle: `Haftalık skor: ${score.points} / ${score.target}`,
+        groupName
+      });
+    } catch (error) {
+      throw new Error(`Görsel oluşturma (${photo.source}): ${error.message}`);
+    }
+    try {
+      await send(toJid, {
+        image,
+        mimetype: 'image/jpeg',
+        caption: `🧪 DENEME (gruba gönderilmedi)\n\n${maneviyat.weeklyPenaltyCaption({ level, name: user.name, score })}`
+      });
+    } catch (error) {
+      throw new Error(`WhatsApp gönderimi (${toJid.split('@')[1] || toJid}): ${error.message}`);
+    }
   }
   return { success: true, name: user.name, photoSource: photo.source };
 }
