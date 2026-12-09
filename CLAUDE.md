@@ -44,3 +44,7 @@ Daily poll, random-sentence, and Esmaül Hüsna sends use per-group-config times
 ### Text-based reading reports
 
 When enabled per group config, free-text messages like `20`, `20 sayfa`, `20 dakika`, `dün 15 sayfa` are parsed (`parseReadingMessage` in server.js) into reading reports; `0`/`iptal` cancels a report. Processed messages get a ✔️/❌ WhatsApp reaction.
+
+### Ofis Maneviyat mode (per group config)
+
+`features.maneviyatModeEnabled` replaces the configured poll options with the fixed multi-select poll in `maneviyat.js` (Risale 15–40+, Kuran 1–3+, Cevşen 10–30+; `selectableCount: 0`, poll saved with `pollMode: 'maneviyat'`). `readingSync.js` stores Risale pages in `amount` plus `quranPages`, `cevsenBab`, `targetMet` (15 Risale · 1 Kuran · 10 Bab). `features.penaltyEnabled` runs `penaltyJob.js` daily at 02:05 Istanbul for the closed reading day: weekly (Mon–Sun) misses counted from `penaltyStartDate`; 2nd miss → WANTED, 3rd+ → BUSTED image (`penaltyImage.js`, WhatsApp profile photo → RoTaKip photo via optional `ROTAKIP_SITE_URL` → silhouette). Sent notices are de-duplicated in `penalty_notices`. `POST /api/group-configs/:id/penalty-check` previews (dryRun default) or sends.

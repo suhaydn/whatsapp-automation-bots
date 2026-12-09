@@ -6,6 +6,7 @@ const {
   isValidIsoDate
 } = require('./readingVoteValidation');
 const { normalizeVoterLid, voterLidVariants } = require('./whatsappIdentity');
+const maneviyat = require('./maneviyat');
 
 function trDate(value = new Date()) {
   return new Date(new Date(value).getTime() + 3 * 60 * 60 * 1000).toISOString().slice(0, 10);
@@ -224,6 +225,51 @@ function createReadingSync({
     return amount;
   }
 
+  /** Ofis Maneviyat anketi: Risale (amount), Kuran ve Cevşen ayrı alanlara yazılır. */
+  async function upsertManeviyatReadingStatus(readingStatuses, userId, dateStr, selectedOptions) {
+    const parsed = maneviyat.parseSelection(selectedOptions);
+    const update = {
+      $set: {
+        userId,
+        date: dateStr,
+        status: 'okudum',
+        quranPages: parsed.kuran,
+        cevsenBab: parsed.cevsen,
+        targetMet: parsed.targetMet,
+        updatedAt: new Date()
+      }
+    };
+    if (parsed.risale > 0) {
+      update.$set.amount = parsed.risale;
+    } else {
+      update.$unset = { amount: 1 };
+    }
+    await readingStatuses.findOneAndUpdate(
+      { userId, date: dateStr },
+      update,
+      { upsert: true, returnDocument: 'after' }
+    );
+    return parsed;
+  }
+
+  const MANEVIYAT_OPTION_SET = new Set(maneviyat.POLL_OPTIONS);
+  function isManeviyatPoll(poll) {
+    if (poll?.pollMode === maneviyat.POLL_MODE) return true;
+    // Telefondan elle aynı seçeneklerle açılan anketler de tanınsın.
+    const options = Array.isArray(poll?.options) ? poll.options : [];
+    return options.length > 0 && options.every(option => MANEVIYAT_OPTION_SET.has(String(option).trim()));
+  }
+
+  /** Anket türüne göre doğru kayıt biçimini seçer; log etiketi döner. */
+  async function upsertPollReading(poll, readingStatuses, userId, dateStr, selectedOptions) {
+    if (isManeviyatPoll(poll)) {
+      const parsed = await upsertManeviyatReadingStatus(readingStatuses, userId, dateStr, selectedOptions);
+      return `${maneviyat.formatAmounts(parsed)}${parsed.targetMet ? ' ✅' : ' (eksik)'}`;
+    }
+    await upsertReadingStatusWithAmount(readingStatuses, userId, dateStr, selectedOptions);
+    return waSyncAmountLabel(selectedOptions);
+  }
+
   function escapeRegex(value) {
     return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   }
@@ -428,7 +474,9 @@ function createReadingSync({
     }
 
     // Oy verilmiş mi kontrol et (selectedOptions dizisi dolu mu?)
-    const hasVoted = Array.isArray(voteDoc.selectedOptions) && voteDoc.selectedOptions.length > 0;
+    // Maneviyat anketinde tanınan en az bir seçenek olmalı.
+    const hasVoted = Array.isArray(voteDoc.selectedOptions) && voteDoc.selectedOptions.length > 0 &&
+      (!isManeviyatPoll(poll) || maneviyat.parseSelection(voteDoc.selectedOptions).recognized > 0);
 
     // Hedef okuma grubu tespiti. poll.groupId WhatsApp grup JID'sidir;
     // readingstatuses koleksiyonu için yalnızca readingGroupId kullanılabilir.
@@ -459,13 +507,8 @@ function createReadingSync({
 
         if (hasVoted) {
           // Kullanıcı oy vermiş -> readingstatuses_<groupId> koleksiyonuna "okudum" kaydı ekle/güncelle
-          await upsertReadingStatusWithAmount(
-            readingStatuses,
-            userId,
-            dateStr,
-            voteDoc.selectedOptions
-          );
-          console.log(`✅ WA anket: ${user.name} ${dateStr} ${waSyncAmountLabel(voteDoc.selectedOptions)} ${targetGroupId}`);
+          const label = await upsertPollReading(poll, readingStatuses, userId, dateStr, voteDoc.selectedOptions);
+          console.log(`✅ WA anket: ${user.name} ${dateStr} ${label} ${targetGroupId}`);
 
           // Lig atlama kontrolü: okuma kaydı eklendikten sonra yeni ligi kontrol et
           const group = await db.collection("usergroups").findOne({ groupId: targetGroupId });
@@ -503,13 +546,8 @@ function createReadingSync({
           const userId = user._id.toString();
 
           if (hasVoted) {
-            await upsertReadingStatusWithAmount(
-              readingStatuses,
-              userId,
-              dateStr,
-              voteDoc.selectedOptions
-            );
-            console.log(`✅ WA anket: ${user.name} ${dateStr} ${waSyncAmountLabel(voteDoc.selectedOptions)} ${group.groupId}`);
+            const label = await upsertPollReading(poll, readingStatuses, userId, dateStr, voteDoc.selectedOptions);
+            console.log(`✅ WA anket: ${user.name} ${dateStr} ${label} ${group.groupId}`);
 
             // Lig atlama kontrolü: okuma kaydı eklendikten sonra yeni ligi kontrol et
             await checkAndQueueLeaguePromotion(user, group.groupId, group.groupName || group.groupId, dateStr);

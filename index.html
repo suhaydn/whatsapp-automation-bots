@@ -1289,10 +1289,6 @@
           </button>
         </div>
 
-        <button class="btn btn-purple" id="showAutomationsBtn" onclick="showAutomations()" style="margin-top: 4px;">
-          🤖 Ek Otomasyonlar (Video Bildirimi ve Sistem Mesajları)
-        </button>
-
         <button class="btn btn-secondary" id="restartBtn" onclick="triggerRestart(true)" style="margin-top: 4px;">
           🔄 Oturumu Sıfırla
         </button>
@@ -1313,25 +1309,6 @@
       <a href="https://www.youtube.com/@hisarkapisi" target="_blank" rel="noopener noreferrer" aria-label="YouTube"><i class="fab fa-youtube" aria-hidden="true"></i></a>
     </div>
   </footer>
-
-  <!-- Grup Ayarlari Modal -->
-  <div class="modal-overlay" id="automationsModal">
-    <div class="modal-card" style="max-width: 560px;">
-      <div class="modal-header" style="margin-bottom: 14px;">
-        <div>
-          <h3 style="font-size: 18px; font-weight: 700; color: #fff;">🤖 Ek Otomasyonlar</h3>
-          <p style="font-size: 12px; color: var(--text-muted); margin-top: 3px;">
-            Okuma grubundan bağımsız olarak seçtiğin WhatsApp gruplarına gönderilir. Değişiklikler anında kaydedilir.
-          </p>
-        </div>
-        <button class="btn btn-secondary" style="width: auto; padding: 6px 12px; font-size: 12px;"
-          onclick="document.getElementById('automationsModal').style.display='none'">✕ Kapat</button>
-      </div>
-      <div id="automationsBody" style="display: flex; flex-direction: column; gap: 14px;">
-        <div style="color: var(--text-sub); font-size: 13px;">Yükleniyor...</div>
-      </div>
-    </div>
-  </div>
 
   <div class="modal-overlay" id="groupSettingsModal">
     <div class="modal-card" style="max-width: 550px;">
@@ -1477,6 +1454,47 @@
                     <span class="feature-slider"></span>
                   </label>
                 </div>
+              </div>
+            </div>
+
+            <div
+              style="background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.07); border-radius: 10px; padding: 10px 14px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+                <div style="min-width:0;">
+                  <div style="font-size: 13px; font-weight: 600; color: #e2e8f0;">🕌 Ofis Maneviyat Anketi</div>
+                  <div style="font-size: 11px; color: var(--text-sub); margin-top: 2px;">Risale, Kuran ve Cevşen tek ankette, her bölümden bir seçimle</div>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <button type="button" id="ftManeviyatGearBtn" onclick="toggleManeviyatSubSettings()"
+                    title="Ofis Maneviyat Ayarları"
+                    style="background:transparent;border:none;width:28px;height:28px;padding:0;display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:18px;line-height:1;flex-shrink:0;">⚙️</button>
+                  <label class="feature-toggle">
+                    <input type="checkbox" id="ftManeviyatModeEnabled" onchange="onManeviyatEnabledChange()" />
+                    <span class="feature-slider"></span>
+                  </label>
+                </div>
+              </div>
+              <div id="ftManeviyatSubSettings"
+                style="display:none;margin-top:10px;padding-top:10px;border-top:1px dashed rgba(255,255,255,0.1);">
+                <div style="font-size:11px;color:var(--text-sub);line-height:1.5;margin-bottom:10px;">
+                  Açıkken Anket Ayarları'ndaki seçenekler yerine sabit 12 seçenek gider: Risale 15–40+, Kuran 1–3+, Cevşen 10–30+.
+                  Günlük hedef: <b style="color:#e2e8f0;">15 sayfa Risale · 1 sayfa Kuran · 10 Bab Cevşen</b>.
+                </div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+                  <div>
+                    <div style="font-size:12px;font-weight:600;color:#e2e8f0;">🚨 Ceza Sistemi (WANTED / BUSTED)</div>
+                    <div style="font-size:11px;color:var(--text-sub);margin-top:2px;">Her gece 02:05'te kapanan günü kontrol eder. Haftada 2. kaçırmada WANTED, 3. ve sonrasında BUSTED görseli gruba gider.</div>
+                    <div id="ftPenaltyStartInfo" style="font-size:11px;color:#fcd34d;margin-top:4px;display:none;"></div>
+                  </div>
+                  <label class="feature-toggle">
+                    <input type="checkbox" id="ftPenaltyEnabled" />
+                    <span class="feature-slider"></span>
+                  </label>
+                </div>
+                <button type="button" id="ftPenaltyPreviewBtn" class="btn btn-secondary"
+                  style="display:block;width:100%;margin-top:10px;padding:8px 12px;font-size:12px;font-weight:600;"
+                  onclick="previewPenalties()">👀 Dün için ceza önizlemesi (gönderilmez)</button>
+                <div id="ftPenaltyPreviewResult" style="font-size:12px;color:#e2e8f0;margin-top:8px;display:none;"></div>
               </div>
             </div>
 
@@ -1656,6 +1674,9 @@
                 </div>
               </div>
             </div>
+
+            <!-- Ek otomasyonlar: video bildirimi ve sistem mesajları (bu gruba gidip gitmeyeceği) -->
+            <div id="groupAutomationsBody" data-no-config-save style="display:flex;flex-direction:column;gap:10px;"></div>
 
           </div>
         </div>
@@ -1918,7 +1939,9 @@
       weeklyReportEnabled: true,
       weeklyReportQuoteEnabled: true,
       weeklyTableEnabled: true,
-      leagueCongratulationEnabled: true
+      leagueCongratulationEnabled: true,
+      maneviyatModeEnabled: false,
+      penaltyEnabled: false
     });
 
     const DEFAULT_GROUP_SCHEDULES = Object.freeze({
@@ -2441,7 +2464,9 @@
         weeklyReportEnabled: document.getElementById('ftWeeklyReportEnabled').checked,
         weeklyReportQuoteEnabled: document.getElementById('ftWeeklyReportQuoteEnabled').checked,
         weeklyTableEnabled: document.getElementById('ftWeeklyTableEnabled').checked,
-        leagueCongratulationEnabled: document.getElementById('ftLeagueCongratulationEnabled').checked
+        leagueCongratulationEnabled: document.getElementById('ftLeagueCongratulationEnabled').checked,
+        maneviyatModeEnabled: document.getElementById('ftManeviyatModeEnabled').checked,
+        penaltyEnabled: document.getElementById('ftManeviyatModeEnabled').checked && document.getElementById('ftPenaltyEnabled').checked
       };
     }
 
@@ -2547,6 +2572,8 @@
 
     document.getElementById('groupSettingsModal').addEventListener('change', event => {
       if (!event.target.matches('input[type="checkbox"]')) return;
+      // Ek otomasyon anahtarları eşleşme belgesine değil, ortak otomasyon ayarlarına yazılır.
+      if (event.target.closest('[data-no-config-save]')) return;
       const changedToggle = event.target;
       const previousChecked = !changedToggle.checked;
       if (changedToggle.checked) {
@@ -2596,6 +2623,11 @@
       document.getElementById('ftWeeklyReportQuoteEnabled').checked = features.weeklyReportQuoteEnabled;
       document.getElementById('ftWeeklyTableEnabled').checked = features.weeklyTableEnabled;
       document.getElementById('ftLeagueCongratulationEnabled').checked = features.leagueCongratulationEnabled;
+      document.getElementById('ftManeviyatModeEnabled').checked = features.maneviyatModeEnabled;
+      document.getElementById('ftPenaltyEnabled').checked = features.penaltyEnabled;
+      updatePenaltyStartInfo(config);
+      document.getElementById('ftManeviyatSubSettings').style.display = 'none';
+      document.getElementById('ftPenaltyPreviewResult').style.display = 'none';
       applyGroupConfigSchedulesToForm(config?.schedules);
       document.getElementById('ftPollScheduleSubSettings').style.display = 'none';
       document.getElementById('ftPollDetectionSubSettings').style.display = 'none';
@@ -2608,6 +2640,7 @@
       if (groupConfigLoader) groupConfigLoader.style.display = 'none';
       document.getElementById('groupConfigEditor').style.display = 'flex';
       refreshReadingGroupPhoneEditor();
+      loadGroupAutomations();
     }
 
     async function showGroupSettings(startCreate = false) {
@@ -2657,6 +2690,68 @@
       onDetectionFeatureEnabledChange('message');
       onWeeklyReportEnabledChange();
       onLeagueCongratulationEnabledChange();
+      onManeviyatEnabledChange();
+    }
+
+    // ---------- Ofis Maneviyat ----------
+    function toggleManeviyatSubSettings() {
+      const gearBtn = document.getElementById('ftManeviyatGearBtn');
+      if (gearBtn.disabled) return;
+      const sub = document.getElementById('ftManeviyatSubSettings');
+      sub.style.display = (sub.style.display === 'none' || !sub.style.display) ? 'block' : 'none';
+    }
+
+    function onManeviyatEnabledChange() {
+      const enabled = document.getElementById('ftManeviyatModeEnabled').checked;
+      const gearBtn = document.getElementById('ftManeviyatGearBtn');
+      const penaltyToggle = document.getElementById('ftPenaltyEnabled');
+      gearBtn.disabled = !enabled;
+      gearBtn.style.opacity = enabled ? '1' : '0.35';
+      gearBtn.style.cursor = enabled ? 'pointer' : 'not-allowed';
+      penaltyToggle.disabled = !enabled;
+      if (!enabled) {
+        penaltyToggle.checked = false;
+        document.getElementById('ftManeviyatSubSettings').style.display = 'none';
+      }
+    }
+
+    function updatePenaltyStartInfo(config) {
+      const info = document.getElementById('ftPenaltyStartInfo');
+      const start = config?.penaltyStartDate;
+      if (config?.features?.penaltyEnabled && start) {
+        const [y, m, d] = start.split('-');
+        info.textContent = `Kaçırmalar ${d}.${m}.${y} tarihinden itibaren sayılıyor.`;
+        info.style.display = 'block';
+      } else {
+        info.style.display = 'none';
+      }
+    }
+
+    async function previewPenalties() {
+      const box = document.getElementById('ftPenaltyPreviewResult');
+      if (!editingGroupConfigId) {
+        showToast('⚠️ Önce eşleşmeyi kaydedin.');
+        return;
+      }
+      box.style.display = 'block';
+      box.textContent = 'Hesaplanıyor...';
+      try {
+        const res = await fetch(`/api/group-configs/${encodeURIComponent(editingGroupConfigId)}/penalty-check`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ dryRun: true })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) throw new Error(data.message || data.error || 'Önizleme alınamadı');
+        const list = data.sent || [];
+        const [y, m, d] = String(data.day || '').split('-');
+        box.innerHTML = list.length
+          ? `<b>${d}.${m}.${y}</b> için gidecek bildirimler:<br>` + list.map(item =>
+              `${item.level === 'BUSTED' ? '🚨' : '⚠️'} ${escapeHtml(item.name || '—')}: ${item.level} (bu hafta ${item.misses}. kaçırma)`).join('<br>')
+          : (data.skipped === 'before_start'
+            ? 'Ceza takibi henüz başlamadı.'
+            : `<b>${d}.${m}.${y}</b> için kimseye bildirim gitmiyor. 👍`);
+      } catch (error) {
+        box.textContent = '⚠️ ' + error.message;
+      }
     }
 
     function detectionControlIds(source) {
@@ -3140,6 +3235,7 @@
       const previousId = selectedWpGroupId;
       const previousName = selectedWpGroupName;
       selectedWpGroupId = id;
+      setTimeout(renderGroupAutomations, 0);
       selectedWpGroupName = name;
       document.getElementById('gsWpGroupId').value = id;
       const display = document.getElementById('gsWpGroupDisplay');
@@ -4456,134 +4552,179 @@
       showToast('📋 JID kopyalandı: ' + text);
     }
 
-    // ===================== EK OTOMASYONLAR =====================
-    let automationState = { settings: null, groups: [], alerts: null };
+    // ===================== EK OTOMASYONLAR (Grup Ayarları içinde) =====================
+    // Video bildirimi ve sistem mesajları ortak ayarlardır; burada yalnızca seçili
+    // eşleşmenin WhatsApp grubuna gidip gitmeyeceği aç/kapat olarak gösterilir.
+    let automationState = { settings: null, alerts: null, loaded: false, error: '' };
 
-    async function showAutomations() {
-      document.getElementById('automationsModal').style.display = 'flex';
-      const body = document.getElementById('automationsBody');
-      body.innerHTML = '<div style="color: var(--text-sub); font-size: 13px;">Yükleniyor...</div>';
+    function showAutomations() {
+      showGroupSettings();
+    }
+
+    async function loadGroupAutomations() {
       try {
-        const [settingsRes, groupsRes, alertsRes] = await Promise.all([
+        const [settingsRes, alertsRes] = await Promise.all([
           fetch('/api/automations', { cache: 'no-store' }).then(r => r.json()),
-          fetch('/api/groups', { cache: 'no-store' }).then(r => r.json()),
           fetch('/api/automations/alerts', { cache: 'no-store' }).then(r => r.json()).catch(() => ({}))
         ]);
-        if (!settingsRes.success) throw new Error(settingsRes.message || settingsRes.error || 'Ayarlar alınamadı');
+        if (!settingsRes.success) throw new Error(settingsRes.message || settingsRes.error || 'Ek otomasyonlar alınamadı');
         automationState = {
           settings: settingsRes.settings,
           alerts: alertsRes.success ? { ...alertsRes.settings, channel: alertsRes.channel || 'ntfy' } : null,
-          groups: (groupsRes.groups || []).slice().sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'tr'))
+          loaded: true,
+          error: ''
         };
-        renderAutomations();
       } catch (error) {
-        body.innerHTML = `<div style="color: #fca5a5; font-size: 13px;">⚠️ ${escapeHtml(error.message)}</div>`;
+        automationState = { ...automationState, loaded: true, error: error.message };
       }
+      renderGroupAutomations();
     }
 
-    function automationGroupList(prefix, selectedIds) {
-      const groups = automationState.groups;
-      if (!groups.length) {
-        return '<div style="font-size: 12px; color: #fca5a5;">Grup listesi alınamadı. WhatsApp bağlantısının hazır olduğundan emin olun.</div>';
-      }
-      const selected = new Set(selectedIds);
-      const known = new Set(groups.map(g => g.id));
-      const missing = selectedIds.filter(id => !known.has(id));
-      return `<div style="max-height: 170px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; padding: 6px; background: rgba(0,0,0,0.2); border-radius: 8px;">
-        ${groups.map(g => `<label style="display: flex; gap: 8px; align-items: center; font-size: 13px; color: #e2e8f0; cursor: pointer;">
-          <input type="checkbox" data-auto-group="${prefix}" value="${escapeHtml(g.id)}" ${selected.has(g.id) ? 'checked' : ''}> ${escapeHtml(g.name || g.id)}
-        </label>`).join('')}
-        ${missing.length ? `<div style="font-size: 11px; color: #fcd34d;">Botun artık bulunmadığı ${missing.length} grup seçili.</div>` : ''}
-      </div>`;
+    function automationToggle(id, checked, onchange, disabled = false) {
+      return `<label class="feature-toggle"><input type="checkbox" id="${id}" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''} onchange="${onchange}"><span class="feature-slider"></span></label>`;
     }
 
-    function automationTestSelect(prefix, selectedIds) {
-      const options = automationState.groups.filter(g => selectedIds.includes(g.id));
-      const list = options.length ? options : automationState.groups;
-      return `<div style="display: flex; gap: 6px; align-items: center;">
-        <select id="autoTest_${prefix}" style="flex: 1; min-width: 0; background: rgba(0,0,0,0.3); color: #e2e8f0; border: 1px solid rgba(255,255,255,0.12); border-radius: 8px; padding: 6px; font-size: 12px;">
-          ${list.map(g => `<option value="${escapeHtml(g.id)}">${escapeHtml(g.name || g.id)}</option>`).join('')}
-        </select>
-        <button type="button" class="btn btn-secondary" style="width: auto; padding: 6px 10px; font-size: 12px;" onclick="sendAutomationTest('${prefix}')">Deneme gönder</button>
-      </div>`;
+    function automationGear(targetId) {
+      return `<button type="button" title="Ayarlar" onclick="const el=document.getElementById('${targetId}'); el.style.display = el.style.display === 'block' ? 'none' : 'block';"
+        style="background:transparent;border:none;width:28px;height:28px;padding:0;display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:18px;line-height:1;flex-shrink:0;">⚙️</button>`;
     }
 
-    function automationToggle(id, checked, onchange) {
-      return `<label class="feature-toggle"><input type="checkbox" id="${id}" ${checked ? 'checked' : ''} onchange="${onchange}"><span class="feature-slider"></span></label>`;
+    function otherGroupsNote(groupIds, groupId) {
+      const others = groupIds.filter(id => id !== groupId).length;
+      return others > 0 ? ` · ${others} grup daha alıyor` : '';
     }
 
     function renderAutomations() {
-      const { settings } = automationState;
+      renderGroupAutomations();
+    }
+
+    function renderGroupAutomations() {
+      const body = document.getElementById('groupAutomationsBody');
+      if (!body) return;
+      const openSubs = new Set([...body.querySelectorAll('[data-auto-sub]')]
+        .filter(el => el.style.display === 'block').map(el => el.id));
+      const card = 'background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.07); border-radius: 10px; padding: 10px 14px;';
+      const sub = id => `id="${id}" data-auto-sub style="display:${openSubs.has(id) ? 'block' : 'none'};margin-top:10px;padding-top:10px;border-top:1px dashed rgba(255,255,255,0.1);"`;
+      const inputStyle = 'background: rgba(0,0,0,0.3); color: #e2e8f0; border: 1px solid rgba(255,255,255,0.12); border-radius: 8px;';
+      const title = '<div style="font-size:12px;font-weight:600;color:var(--text-muted);margin:6px 0 0;">🤖 Ek Otomasyonlar</div>';
+
+      if (!automationState.loaded) {
+        body.innerHTML = title + `<div style="${card} font-size:12px;color:var(--text-sub);">Yükleniyor...</div>`;
+        return;
+      }
+      if (automationState.error || !automationState.settings) {
+        body.innerHTML = title + `<div style="${card} font-size:12px;color:#fca5a5;">⚠️ ${escapeHtml(automationState.error || 'Ek otomasyonlar alınamadı')}</div>`;
+        return;
+      }
+
+      const groupId = selectedWpGroupId || document.getElementById('gsWpGroupId')?.value?.trim() || '';
+      const { settings, alerts } = automationState;
       const video = settings.videoNotifications;
-      const card = 'background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.07); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px;';
       const pad = n => String(n).padStart(2, '0');
-      const alerts = automationState.alerts;
+      const noGroup = !groupId;
+      const noGroupNote = noGroup ? '<div style="font-size:11px;color:#fcd34d;">Önce yukarıdan bir WhatsApp grubu seçin.</div>' : '';
+
+      const videoOn = !noGroup && video.enabled && video.groupIds.includes(groupId);
+      const videoCard = `
+        <div style="${card}">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+            <div style="min-width:0;">
+              <div style="font-size:13px;font-weight:600;color:#e2e8f0;">🎬 Yeni Video Bildirimi</div>
+              <div style="font-size:11px;color:var(--text-sub);margin-top:2px;">${escapeHtml(video.channels.join(', ') || 'YouTube')} kanalına yeni video gelince bu gruba gönderir${otherGroupsNote(video.groupIds, groupId)}</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              ${noGroup ? '' : automationGear('autoSub_video')}
+              ${automationToggle('autoVideoForGroup', videoOn, "toggleAutomationForGroup('video', null, this)", noGroup)}
+            </div>
+          </div>
+          ${noGroupNote}
+          <div ${sub('autoSub_video')}>
+            <button type="button" class="btn btn-secondary" style="width:100%;padding:8px 10px;font-size:12px;" onclick="sendAutomationTest('video')">Bu gruba deneme gönder</button>
+          </div>
+        </div>`;
+
+      const messageCards = settings.scheduledMessages.map(message => {
+        const on = !noGroup && message.enabled && message.groupIds.includes(groupId);
+        const subId = 'autoSub_msg_' + message.id;
+        return `
+        <div style="${card}">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+            <div style="min-width:0;">
+              <div style="font-size:13px;font-weight:600;color:#e2e8f0;">⏰ ${escapeHtml(message.title || message.id)}</div>
+              <div style="font-size:11px;color:var(--text-sub);margin-top:2px;">Her gün ${pad(message.hour)}:${pad(message.minute)}'da bu gruba gönderir${otherGroupsNote(message.groupIds, groupId)}</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              ${noGroup ? '' : automationGear(subId)}
+              ${automationToggle('autoMsgForGroup_' + message.id, on, `toggleAutomationForGroup('message', '${message.id}', this)`, noGroup)}
+            </div>
+          </div>
+          ${noGroupNote}
+          <div ${sub(subId)}>
+            <div style="font-size:11px;color:var(--text-sub);margin-bottom:6px;">Metin ve saat, bu mesajı alan bütün gruplar için ortaktır.</div>
+            <textarea rows="2" style="width:100%;${inputStyle} padding:8px;font-size:13px;resize:vertical;"
+              onchange="saveMessageAutomation('${message.id}', { text: this.value })">${escapeHtml(message.text)}</textarea>
+            <label style="font-size:12px;color:var(--text-sub);display:flex;align-items:center;gap:8px;margin-top:8px;">Gönderim saati
+              <input type="time" value="${pad(message.hour)}:${pad(message.minute)}" style="${inputStyle} padding:4px 6px;"
+                onchange="const [h, m] = this.value.split(':').map(Number); saveMessageAutomation('${message.id}', { hour: h, minute: m })">
+            </label>
+            <button type="button" class="btn btn-secondary" style="width:100%;margin-top:8px;padding:8px 10px;font-size:12px;" onclick="sendAutomationTest('msg_${message.id}')">Bu gruba deneme gönder</button>
+          </div>
+        </div>`;
+      }).join('');
+
       const suggestedTopic = alerts?.topic || ('hisarkapisi-' + Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 8));
       const alertCard = alerts ? `
         <div style="${card}">
-          <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
-            <div>
-              <div style="font-size: 14px; font-weight: 600; color: #e2e8f0;">🔔 Yönetici Bildirimleri (telefon)</div>
-              <div style="font-size: 11px; color: var(--text-sub);">Bot WhatsApp'tan koptuğunda veya bir okuma mesajı işlenemediğinde telefonunuza anlık bildirim gelir. ${alerts.channel === 'telegram'
-                ? (alerts.telegramChatId
-                  ? '<b>Telegram</b> sohbetine bağlı ✅'
-                  : '<b>Telegram</b>: botunuzu açıp Başlat\'a basın, aşağıdaki kanal adını kopyalayıp bota gönderin, sonra "Deneme bildirimi gönder"e basın.')
-                : 'Telefona <b>ntfy</b> uygulamasını kurup aşağıdaki kanal adına abone olun.'}</div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+            <div style="min-width:0;">
+              <div style="font-size:13px;font-weight:600;color:#e2e8f0;">🔔 Yönetici Bildirimleri</div>
+              <div style="font-size:11px;color:var(--text-sub);margin-top:2px;">Bot koptuğunda telefonunuza haber verir (tüm gruplar için ortak)${alerts.channel === 'telegram' && alerts.telegramChatId ? ' · Telegram bağlı ✅' : ''}</div>
             </div>
-            ${automationToggle('alertsEnabled', alerts.enabled, "saveAlertSettings({ enabled: this.checked, topic: document.getElementById('alertsTopic').value.trim() }, this)")}
+            <div style="display:flex;align-items:center;gap:8px;">
+              ${automationGear('autoSub_alerts')}
+              ${automationToggle('alertsEnabled', alerts.enabled, "saveAlertSettings({ enabled: this.checked, topic: document.getElementById('alertsTopic').value.trim() }, this)")}
+            </div>
           </div>
-          <label style="font-size: 12px; color: var(--text-sub); display: flex; flex-direction: column; gap: 4px;">Bildirim kanalı adı (gizli tutun, şifre gibidir)
-            <div style="display: flex; gap: 6px;">
-              <input id="alertsTopic" value="${escapeHtml(suggestedTopic)}" style="flex: 1; min-width: 0; background: rgba(0,0,0,0.3); color: #e2e8f0; border: 1px solid rgba(255,255,255,0.12); border-radius: 8px; padding: 6px; font-size: 13px; font-family: monospace;"
-                onchange="saveAlertSettings({ topic: this.value.trim() })">
-              <button type="button" class="btn btn-secondary" style="width: auto; padding: 6px 10px; font-size: 12px;" onclick="copyAlertTopic()">Kopyala</button>
-            </div>
-          </label>
-          <label style="font-size: 12px; color: #e2e8f0; display: flex; gap: 8px; align-items: center;">
-            <input type="checkbox" ${alerts.connection ? 'checked' : ''} onchange="saveAlertSettings({ connection: this.checked }, this)"> Bağlantı koptuğunda / QR gerektiğinde
-          </label>
-          <label style="font-size: 12px; color: #e2e8f0; display: flex; gap: 8px; align-items: center;">
-            <input type="checkbox" ${alerts.unprocessedMessages ? 'checked' : ''} onchange="saveAlertSettings({ unprocessedMessages: this.checked }, this)"> Okuma mesajı işlenmediğinde
-          </label>
-          <button type="button" class="btn btn-secondary" style="width: auto; align-self: flex-start; padding: 6px 10px; font-size: 12px;" onclick="sendAlertTest()">Deneme bildirimi gönder</button>
-        </div>` : '';
-      document.getElementById('automationsBody').innerHTML = `
-        ${alertCard}
-        <div style="${card}">
-          <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
-            <div>
-              <div style="font-size: 14px; font-weight: 600; color: #e2e8f0;">🎬 Yeni Video Bildirimi</div>
-              <div style="font-size: 11px; color: var(--text-sub);">${escapeHtml(video.channels.join(', '))} kanalına yeni video gelince bağlantısı seçili gruplara gider (10 dk'da bir kontrol).</div>
-            </div>
-            ${automationToggle('autoVideoEnabled', video.enabled, "saveVideoAutomation({ enabled: this.checked }, this)")}
-          </div>
-          ${automationGroupList('video', video.groupIds)}
-          ${automationTestSelect('video', video.groupIds)}
-        </div>
-        ${settings.scheduledMessages.map(message => `
-          <div style="${card}">
-            <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
-              <div style="font-size: 14px; font-weight: 600; color: #e2e8f0;">⏰ ${escapeHtml(message.title || message.id)}</div>
-              ${automationToggle('autoMsgEnabled_' + message.id, message.enabled, `saveMessageAutomation('${message.id}', { enabled: this.checked }, this)`)}
-            </div>
-            <textarea rows="2" style="width: 100%; background: rgba(0,0,0,0.3); color: #e2e8f0; border: 1px solid rgba(255,255,255,0.12); border-radius: 8px; padding: 8px; font-size: 13px; resize: vertical;"
-              onchange="saveMessageAutomation('${message.id}', { text: this.value })">${escapeHtml(message.text)}</textarea>
-            <label style="font-size: 12px; color: var(--text-sub); display: flex; align-items: center; gap: 8px;">Her gün saat
-              <input type="time" value="${pad(message.hour)}:${pad(message.minute)}" style="background: rgba(0,0,0,0.3); color: #e2e8f0; border: 1px solid rgba(255,255,255,0.12); border-radius: 8px; padding: 4px 6px;"
-                onchange="const [h, m] = this.value.split(':').map(Number); saveMessageAutomation('${message.id}', { hour: h, minute: m })">
+          <div ${sub('autoSub_alerts')}>
+            <div style="font-size:11px;color:var(--text-sub);margin-bottom:6px;">${alerts.channel === 'telegram'
+              ? (alerts.telegramChatId
+                ? 'Telegram sohbetine bağlı.'
+                : 'Telegram botunuzu açıp Başlat\'a basın, aşağıdaki kanal adını bota gönderin, sonra deneme bildirimi gönderin.')
+              : 'Telefona ntfy uygulamasını kurup aşağıdaki kanal adına abone olun.'}</div>
+            <label style="font-size:12px;color:var(--text-sub);display:flex;flex-direction:column;gap:4px;">Bildirim kanalı adı (gizli tutun, şifre gibidir)
+              <div style="display:flex;gap:6px;">
+                <input id="alertsTopic" value="${escapeHtml(suggestedTopic)}" style="flex:1;min-width:0;${inputStyle} padding:6px;font-size:13px;font-family:monospace;"
+                  onchange="saveAlertSettings({ topic: this.value.trim() })">
+                <button type="button" class="btn btn-secondary" style="width:auto;padding:6px 10px;font-size:12px;" onclick="copyAlertTopic()">Kopyala</button>
+              </div>
             </label>
-            ${automationGroupList('msg_' + message.id, message.groupIds)}
-            ${automationTestSelect('msg_' + message.id, message.groupIds)}
-          </div>`).join('')}
-      `;
-      document.querySelectorAll('#automationsBody input[data-auto-group]').forEach(input => {
-        input.addEventListener('change', () => {
-          const prefix = input.dataset.autoGroup;
-          const ids = [...document.querySelectorAll(`#automationsBody input[data-auto-group="${prefix}"]:checked`)].map(el => el.value);
-          if (prefix === 'video') saveVideoAutomation({ groupIds: ids });
-          else saveMessageAutomation(prefix.slice(4), { groupIds: ids });
-        });
-      });
+            <label style="font-size:12px;color:#e2e8f0;display:flex;gap:8px;align-items:center;margin-top:8px;">
+              <input type="checkbox" ${alerts.connection ? 'checked' : ''} onchange="saveAlertSettings({ connection: this.checked }, this)"> Bağlantı koptuğunda / QR gerektiğinde
+            </label>
+            <label style="font-size:12px;color:#e2e8f0;display:flex;gap:8px;align-items:center;margin-top:4px;">
+              <input type="checkbox" ${alerts.unprocessedMessages ? 'checked' : ''} onchange="saveAlertSettings({ unprocessedMessages: this.checked }, this)"> Okuma mesajı işlenmediğinde
+            </label>
+            <button type="button" class="btn btn-secondary" style="width:100%;margin-top:8px;padding:8px 10px;font-size:12px;" onclick="sendAlertTest()">Deneme bildirimi gönder</button>
+          </div>
+        </div>` : '';
+
+      body.innerHTML = title + videoCard + messageCards + alertCard;
+    }
+
+    async function toggleAutomationForGroup(kind, messageId, toggle) {
+      const groupId = selectedWpGroupId || document.getElementById('gsWpGroupId')?.value?.trim() || '';
+      if (!groupId || !automationState.settings) return;
+      const current = kind === 'video'
+        ? automationState.settings.videoNotifications
+        : automationState.settings.scheduledMessages.find(message => message.id === messageId);
+      if (!current) return;
+      const ids = new Set(current.groupIds);
+      if (toggle.checked) ids.add(groupId); else ids.delete(groupId);
+      const body = { groupIds: [...ids] };
+      // Bu gruba açılırken otomasyon genel olarak kapalıysa onu da aç.
+      if (toggle.checked && !current.enabled) body.enabled = true;
+      if (kind === 'video') await saveVideoAutomation(body, toggle);
+      else await saveMessageAutomation(messageId, body, toggle);
     }
 
     async function putAutomation(url, body) {
@@ -4648,10 +4789,9 @@
     }
 
     async function sendAutomationTest(prefix) {
-      const select = document.getElementById('autoTest_' + prefix);
-      const groupId = select?.value;
+      const groupId = selectedWpGroupId || document.getElementById('gsWpGroupId')?.value?.trim() || '';
       if (!groupId) return;
-      const groupName = select.options[select.selectedIndex]?.text || groupId;
+      const groupName = selectedWpGroupName || groupId;
       if (!confirm(`"${groupName}" grubuna deneme mesajı gönderilecek. Devam edilsin mi?`)) return;
       const url = prefix === 'video'
         ? '/api/automations/video/test'

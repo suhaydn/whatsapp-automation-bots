@@ -599,7 +599,9 @@ const DEFAULT_GROUP_CONFIG_FEATURES = Object.freeze({
   weeklyReportQuoteEnabled: true,
   weeklyTableEnabled: true,
   leagueCongratulationEnabled: true,
-  esmaulhusnaEnabled: false
+  esmaulhusnaEnabled: false,
+  maneviyatModeEnabled: false,
+  penaltyEnabled: false
 });
 
 const DEFAULT_GROUP_CONFIG_SCHEDULES = Object.freeze({
@@ -621,7 +623,9 @@ const GROUP_CONFIG_FEATURE_FIELDS = Object.freeze({
   weeklyReportQuoteEnabled: 'featureWeeklyReportQuoteEnabled',
   weeklyTableEnabled: 'featureWeeklyTableEnabled',
   leagueCongratulationEnabled: 'featureLeagueCongratulationEnabled',
-  esmaulhusnaEnabled: 'featureEsmaulhusnaEnabled'
+  esmaulhusnaEnabled: 'featureEsmaulhusnaEnabled',
+  maneviyatModeEnabled: 'featureManeviyatModeEnabled',
+  penaltyEnabled: 'featurePenaltyEnabled'
 });
 
 function isValidReadingGroupId(value) {
@@ -645,6 +649,8 @@ function normalizeGroupConfigFeatures(doc = {}) {
   }
   if (!features.voteTrackingEnabled) features.pollAutoUserProvisioningEnabled = false;
   if (!features.messageReadingEnabled) features.messageAutoUserProvisioningEnabled = false;
+  // Ceza sistemi yalnızca Ofis Maneviyat anketiyle anlamlıdır.
+  if (!features.maneviyatModeEnabled) features.penaltyEnabled = false;
   return features;
 }
 
@@ -737,6 +743,7 @@ function normalizeGroupConfigDocument(doc) {
       ? doc.esmaulhusnaIndex
       : 1,
     lastPollSentAt: doc.lastPollSentAt || null,
+    penaltyStartDate: /^\d{4}-\d{2}-\d{2}$/.test(String(doc.penaltyStartDate || '')) ? doc.penaltyStartDate : null,
     createdAt: doc.createdAt || null,
     updatedAt: doc.updatedAt || null
   };
@@ -881,6 +888,8 @@ async function createGroupConfig(configData = {}) {
   }
   if (!doc.featureVoteTrackingEnabled) doc.featurePollAutoUserProvisioningEnabled = false;
   if (!doc.featureMessageReadingEnabled) doc.featureMessageAutoUserProvisioningEnabled = false;
+  if (!doc.featureManeviyatModeEnabled) doc.featurePenaltyEnabled = false;
+  if (doc.featurePenaltyEnabled) doc.penaltyStartDate = getLogicalReadingDate();
   if (configData.migratedFromLegacy === true) doc.migratedFromLegacy = true;
 
   try {
@@ -940,6 +949,12 @@ async function updateGroupConfig(id, configData = {}, passedConfigKey = null) {
   const nextMessageReadingEnabled = setFields.featureMessageReadingEnabled ?? current.featureMessageReadingEnabled === true;
   if (!nextVoteTrackingEnabled) setFields.featurePollAutoUserProvisioningEnabled = false;
   if (!nextMessageReadingEnabled) setFields.featureMessageAutoUserProvisioningEnabled = false;
+  const nextManeviyatEnabled = setFields.featureManeviyatModeEnabled ?? current.featureManeviyatModeEnabled === true;
+  if (!nextManeviyatEnabled) setFields.featurePenaltyEnabled = false;
+  // Ceza sayımı, sistemin açıldığı günden itibaren başlar (geçmiş günler sayılmaz).
+  if (setFields.featurePenaltyEnabled === true && current.featurePenaltyEnabled !== true) {
+    setFields.penaltyStartDate = getLogicalReadingDate();
+  }
   if (Number.isInteger(configData.esmaulhusnaIndex) && configData.esmaulhusnaIndex >= 1) {
     setFields.esmaulhusnaIndex = configData.esmaulhusnaIndex;
   }

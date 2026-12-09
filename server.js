@@ -33,7 +33,8 @@ const { generateWeeklyTableCanvas } = require('./weeklyTableImage');
 const { generateLeagueCongratulationImage } = require('./leagueCongratulationImage');
 const {
   getMaxReadingAmount,
-  validateTextVoteSelectedOptions
+  validateTextVoteSelectedOptions,
+  isValidIsoDate
 } = require('./readingVoteValidation');
 const {
   normalizeVoterLid,
@@ -44,6 +45,8 @@ const { encryptBaileysAuthValue, decryptBaileysAuthValue } = require('./security
 const youtubeNotifier = require('./youtubeNotifier');
 const customAutomations = require('./customAutomations');
 const adminAlerts = require('./adminAlerts');
+const maneviyat = require('./maneviyat');
+const penaltyJob = require('./penaltyJob');
 
 // ============================================================================
 // LOG FİLTRESİ VE HATA YÖNETİMİ (Libsignal / Bad MAC / Noise Gürültüsünü Engelleme)
@@ -2094,9 +2097,13 @@ async function sendWhatsAppPoll(options = {}) {
   // DB'den dinamik anket şablonunu ve seçeneklerini yükle
   const rawTitle = pollTitleCustom || config.titleTemplate || '{{date}}';
   const pollTitle = getDailyPollTitle(rawTitle);
-  const pollOptions = (config.options && Array.isArray(config.options) && config.options.length > 0)
-    ? config.options
-    : DEFAULT_POLL_OPTIONS;
+  // Ofis Maneviyat modunda sabit, çoklu seçimli Risale/Kuran/Cevşen anketi gönderilir.
+  const isManeviyatPoll = config.features?.maneviyatModeEnabled === true;
+  const pollOptions = isManeviyatPoll
+    ? [...maneviyat.POLL_OPTIONS]
+    : ((config.options && Array.isArray(config.options) && config.options.length > 0)
+      ? config.options
+      : DEFAULT_POLL_OPTIONS);
 
   if (pollOptions.length < 2 || pollOptions.length > 12) {
     return {
@@ -2131,7 +2138,8 @@ async function sendWhatsAppPoll(options = {}) {
       poll: {
         name: pollTitle,
         values: pollOptions,
-        selectableCount: 1
+        // 0: birden fazla seçenek işaretlenebilir (her bölümden bir tane).
+        selectableCount: isManeviyatPoll ? 0 : 1
       }
     });
 
@@ -2157,6 +2165,7 @@ async function sendWhatsAppPoll(options = {}) {
         options: pollOptions,
         configKey,
         readingGroupId: config.readingGroupId,
+        ...(isManeviyatPoll ? { pollMode: maneviyat.POLL_MODE } : {}),
         messageData: serializePollMessage(sent?.message),
         createdAt: new Date()
       };
@@ -3010,6 +3019,41 @@ function isWhatsAppReadyForAutomations() {
   return Boolean(sock && state.status === 'READY' && isDBEnabled() && getDB());
 }
 
+// ============================================================================
+// OFİS MANEVİYAT CEZA KONTROLÜ (Her gün 02:05 TSİ, okuma günü kapandıktan sonra)
+// ============================================================================
+
+async function runPenaltyCheckForConfig(groupConfig, { day, dryRun = false } = {}) {
+  if (groupConfig.features?.maneviyatModeEnabled !== true || groupConfig.features?.penaltyEnabled !== true) {
+    return { success: false, message: 'Bu eşleşmede ceza sistemi kapalı.' };
+  }
+  if (!isDBEnabled() || !getDB()) return { success: false, message: 'Veritabanı bağlantısı aktif değil.' };
+  if (!dryRun && (!sock || state.status !== 'READY')) {
+    return { success: false, message: 'WhatsApp istemcisi bağlı veya hazır değil!' };
+  }
+  // 02:05'te getLogicalReadingDate() yeni günü verir; kapanan gün bir önceki gündür.
+  const closedDay = day || maneviyat.addDays(getLogicalReadingDate(), -1);
+  return penaltyJob.runDailyPenaltyCheck({
+    db: getDB(),
+    groupConfig,
+    configKey: getConfiguredConfigKey(),
+    day: closedDay,
+    dryRun,
+    send: (groupId, message) => sock.sendMessage(groupId, message),
+    getWhatsAppPhotoUrl: jid => sock.profilePictureUrl(jid, 'image')
+  });
+}
+
+function schedulePenaltyCheckJob() {
+  const job = schedule.scheduleJob({ rule: '5 2 * * *', tz: 'Europe/Istanbul' }, async () => {
+    const results = await runForEnabledGroupConfigs('penaltyEnabled', 'Ceza kontrolü',
+      groupConfig => runPenaltyCheckForConfig(groupConfig));
+    console.log('[ZAMANLAYICI] Ceza kontrolü sonuçları:', JSON.stringify(results));
+  });
+  console.log('✅ Ofis Maneviyat ceza kontrolü kuruldu: Her gün 02:05 (TSİ)');
+  return job;
+}
+
 let customAutomationTail = Promise.resolve();
 let videoNotificationRunning = false;
 
@@ -3595,6 +3639,7 @@ setPromotionHandler(readingGroupId => {
     scheduleWeeklyTableImageJob();
     scheduleLeagueCongratulationsJob();
     scheduleCustomAutomationJobs();
+    schedulePenaltyCheckJob();
   } catch (wpInitErr) {
     console.error("⚠️ WhatsApp servisi başlatılırken hata:", wpInitErr.message);
   }
@@ -3714,6 +3759,25 @@ app.get('/api/group-configs/:id', async (req, res) => {
     const scope = await getAuthorizedGroupConfig(req.params.id);
     if (!scope.success) return res.status(scope.status).json(scope);
     return res.json({ success: true, config: scope.groupConfig });
+  } catch (error) {
+    return res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// Ofis Maneviyat: kapanan gün için ceza önizlemesi (dryRun) veya elle gönderim.
+app.post('/api/group-configs/:id/penalty-check', limitSensitiveAction({ name: 'penalty-check', limit: 10, windowMs: 15 * 60 * 1000 }), async (req, res) => {
+  try {
+    const scope = await getAuthorizedGroupConfig(req.params.id);
+    if (!scope.success) return res.status(scope.status).json(scope);
+    const day = req.body?.day;
+    if (day !== undefined && !isValidIsoDate(day)) {
+      return res.status(400).json({ success: false, message: 'Gün YYYY-AA-GG biçiminde olmalıdır.' });
+    }
+    const result = await runPenaltyCheckForConfig(scope.groupConfig, {
+      day,
+      dryRun: req.body?.dryRun !== false
+    });
+    return res.status(result.success ? 200 : 400).json(result);
   } catch (error) {
     return res.status(500).json({ success: false, error: error.message });
   }
