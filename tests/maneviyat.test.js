@@ -145,3 +145,30 @@ test('dryRun hiçbir şey göndermez', async () => {
   assert.equal(sends, 0);
   assert.equal(db.notices.size, 0);
 });
+
+test('deneme görseli gruba değil verilen sohbete gider, başka bir üyeyi kullanır', async () => {
+  const db = fakeDb({
+    users: [
+      { _id: '6750a0000000000000000011', name: 'Bot Sahibi', phone: '905550000000' },
+      { _id: '6750a0000000000000000012', name: 'Baybars', phone: '905551112244' }
+    ],
+    readings: []
+  });
+  const sent = [];
+  const result = await penaltyJob.sendPenaltyTest({
+    db,
+    groupConfig: { readingGroupId: 'ofis', groupId: '123-456@g.us' },
+    toJid: '905550000000@s.whatsapp.net',
+    ownPhone: '905550000000',
+    send: async (jid, message) => sent.push({ jid, message }),
+    getWhatsAppPhotoUrl: async () => { throw new Error('not-authorized'); },
+    siteBaseUrl: null
+  });
+  assert.equal(result.success, true);
+  assert.equal(result.name, 'Baybars');
+  assert.equal(sent.length, 2);
+  assert.ok(sent.every(item => item.jid === '905550000000@s.whatsapp.net'));
+  assert.match(sent[0].message.caption, /DENEME[\s\S]*WANTED/);
+  assert.match(sent[1].message.caption, /BUSTED/);
+  assert.equal(db.notices.size, 0);
+});

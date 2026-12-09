@@ -185,10 +185,59 @@ async function runDailyPenaltyCheck({
   return { success: true, day, weekEnded, sent, scores: scoreList };
 }
 
+/**
+ * Deneme: bir üye için WANTED ve BUSTED görsellerini gruba DEĞİL, verilen
+ * sohbete (botun kendi numarası) gönderir. Kayıt tutmaz, skoru etkilemez.
+ * Botun kendi numarasıyla eşleşen üye, yoksa telefonu olan ilk üye kullanılır.
+ */
+async function sendPenaltyTest({
+  db,
+  groupConfig,
+  toJid,
+  ownPhone = '',
+  send,
+  getWhatsAppPhotoUrl,
+  siteBaseUrl = process.env.ROTAKIP_SITE_URL || null
+}) {
+  const readingGroupId = groupConfig.readingGroupId;
+  const users = await db.collection(`users_${readingGroupId}`)
+    .find({ visibility: { $ne: 'pasif' } })
+    .toArray();
+  if (users.length === 0) return { success: false, message: 'Grupta aktif üye yok.' };
+  const digits = value => String(value || '').replace(/\D/g, '');
+  const own = digits(ownPhone);
+  const others = users.filter(u => digits(u.phone) && digits(u.phone) !== own);
+  const user = others[0] || users.find(u => digits(u.phone)) || users[0];
+
+  const group = await db.collection('usergroups').findOne({ groupId: readingGroupId });
+  const groupName = group?.groupName || 'Ofis Maneviyat';
+  const photo = await resolveUserPhoto(user, { getWhatsAppPhotoUrl, siteBaseUrl });
+  const samples = [
+    { level: 'WANTED', score: { points: 180, target: 210 } },
+    { level: 'BUSTED', score: { points: 120, target: 210 } }
+  ];
+  for (const { level, score } of samples) {
+    const image = await renderPenaltyImage({
+      level,
+      name: user.name,
+      photo: photo.buffer,
+      subtitle: `Haftalık skor: ${score.points} / ${score.target}`,
+      groupName
+    });
+    await send(toJid, {
+      image,
+      mimetype: 'image/jpeg',
+      caption: `🧪 DENEME (gruba gönderilmedi)\n\n${maneviyat.weeklyPenaltyCaption({ level, name: user.name, score })}`
+    });
+  }
+  return { success: true, name: user.name, photoSource: photo.source };
+}
+
 module.exports = {
   NOTICES_COLLECTION,
   noticeId,
   resolveUserPhoto,
   computeWeeklyScores,
-  runDailyPenaltyCheck
+  runDailyPenaltyCheck,
+  sendPenaltyTest
 };
