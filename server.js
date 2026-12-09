@@ -3810,29 +3810,26 @@ app.post('/api/group-configs/:id/penalty-check', limitSensitiveAction({ name: 'p
   }
 });
 
-app.post('/api/group-configs/:id/penalty-test', limitSensitiveAction({ name: 'penalty-test', limit: 5, windowMs: 15 * 60 * 1000 }), async (req, res) => {
+app.post('/api/group-configs/:id/penalty-test', limitSensitiveAction({ name: 'penalty-test', limit: 10, windowMs: 15 * 60 * 1000 }), async (req, res) => {
   try {
     const scope = await getAuthorizedGroupConfig(req.params.id);
     if (!scope.success) return res.status(scope.status).json(scope);
     if (!isDBEnabled() || !getDB()) return res.status(503).json({ success: false, message: 'Veritabanı bağlantısı aktif değil.' });
-    if (!sock || state.status !== 'READY' || !sock.user?.id) {
+    if (!sock || state.status !== 'READY') {
       return res.status(400).json({ success: false, message: 'WhatsApp istemcisi bağlı veya hazır değil!' });
     }
-    // Deneme görselleri gruba değil, botun kendi numarasına ("Kendine mesaj") gider.
-    const ownJid = jidNormalizedUser ? jidNormalizedUser(sock.user.id) : String(sock.user.id).replace(/:\d+@/, '@');
-    const result = await penaltyJob.sendPenaltyTest({
+    // Görseller hiçbir yere gönderilmez; panelde gösterilmek üzere döndürülür.
+    const ownJid = sock.user?.id ? (jidNormalizedUser ? jidNormalizedUser(sock.user.id) : String(sock.user.id)) : '';
+    const result = await penaltyJob.buildPenaltyTestImages({
       db: getDB(),
       groupConfig: scope.groupConfig,
-      toJid: ownJid,
       ownPhone: ownJid.split('@')[0],
-      send: (jid, message) => sock.sendMessage(jid, message),
       getWhatsAppPhotoUrl: jid => sock.profilePictureUrl(jid, 'image')
     });
     return res.status(result.success ? 200 : 400).json(result);
   } catch (error) {
-    console.error('❌ Ceza deneme görseli gönderilemedi:', error);
-    // 500 yanıtlarında `error` maskeleniyor; panelde gerçek nedenin görünmesi için 400 + message dönülür.
-    return res.status(400).json({ success: false, message: `Deneme gönderilemedi: ${error.message}` });
+    console.error('❌ Ceza deneme görseli oluşturulamadı:', error);
+    return res.status(400).json({ success: false, message: `Deneme görseli oluşturulamadı: ${error.message}` });
   }
 });
 

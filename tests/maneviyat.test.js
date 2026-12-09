@@ -146,7 +146,7 @@ test('dryRun hiçbir şey göndermez', async () => {
   assert.equal(db.notices.size, 0);
 });
 
-test('deneme görseli gruba değil verilen sohbete gider, başka bir üyeyi kullanır', async () => {
+test('deneme görselleri oluşturulur, hiçbir yere gönderilmez, başka bir üyeyi kullanır', async () => {
   const db = fakeDb({
     users: [
       { _id: '6750a0000000000000000011', name: 'Bot Sahibi', phone: '905550000000' },
@@ -154,21 +154,17 @@ test('deneme görseli gruba değil verilen sohbete gider, başka bir üyeyi kull
     ],
     readings: []
   });
-  const sent = [];
-  const result = await penaltyJob.sendPenaltyTest({
+  const result = await penaltyJob.buildPenaltyTestImages({
     db,
     groupConfig: { readingGroupId: 'ofis', groupId: '123-456@g.us' },
-    toJid: '905550000000@s.whatsapp.net',
     ownPhone: '905550000000',
-    send: async (jid, message) => sent.push({ jid, message }),
     getWhatsAppPhotoUrl: async () => { throw new Error('not-authorized'); },
     siteBaseUrl: null
   });
   assert.equal(result.success, true);
   assert.equal(result.name, 'Baybars');
-  assert.equal(sent.length, 2);
-  assert.ok(sent.every(item => item.jid === '905550000000@s.whatsapp.net'));
-  assert.match(sent[0].message.caption, /DENEME[\s\S]*WANTED/);
-  assert.match(sent[1].message.caption, /BUSTED/);
+  assert.equal(result.images.length, 2);
+  assert.match(result.images[0].dataUrl, /^data:image\/jpeg;base64,/);
+  assert.match(result.images[1].caption, /BUSTED/);
   assert.equal(db.notices.size, 0);
 });

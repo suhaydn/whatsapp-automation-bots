@@ -186,16 +186,14 @@ async function runDailyPenaltyCheck({
 }
 
 /**
- * Deneme: bir üye için WANTED ve BUSTED görsellerini gruba DEĞİL, verilen
- * sohbete (botun kendi numarası) gönderir. Kayıt tutmaz, skoru etkilemez.
- * Botun kendi numarasıyla eşleşen üye, yoksa telefonu olan ilk üye kullanılır.
+ * Deneme: bir üye için WANTED ve BUSTED görsellerini gerçek profil fotoğrafıyla
+ * oluşturur ve döndürür (panelde gösterilir). Hiçbir yere gönderilmez, kayıt tutmaz.
+ * Botun kendi numarası dışındaki, telefonu kayıtlı ilk üye kullanılır.
  */
-async function sendPenaltyTest({
+async function buildPenaltyTestImages({
   db,
   groupConfig,
-  toJid,
   ownPhone = '',
-  send,
   getWhatsAppPhotoUrl,
   siteBaseUrl = process.env.ROTAKIP_SITE_URL || null
 }) {
@@ -216,30 +214,22 @@ async function sendPenaltyTest({
     { level: 'WANTED', score: { points: 180, target: 210 } },
     { level: 'BUSTED', score: { points: 120, target: 210 } }
   ];
+  const images = [];
   for (const { level, score } of samples) {
-    let image;
-    try {
-      image = await renderPenaltyImage({
-        level,
-        name: user.name,
-        photo: photo.buffer,
-        subtitle: `Haftalık skor: ${score.points} / ${score.target}`,
-        groupName
-      });
-    } catch (error) {
-      throw new Error(`Görsel oluşturma (${photo.source}): ${error.message}`);
-    }
-    try {
-      await send(toJid, {
-        image,
-        mimetype: 'image/jpeg',
-        caption: `🧪 DENEME (gruba gönderilmedi)\n\n${maneviyat.weeklyPenaltyCaption({ level, name: user.name, score })}`
-      });
-    } catch (error) {
-      throw new Error(`WhatsApp gönderimi (${toJid.split('@')[1] || toJid}): ${error.message}`);
-    }
+    const image = await renderPenaltyImage({
+      level,
+      name: user.name,
+      photo: photo.buffer,
+      subtitle: `Haftalık skor: ${score.points} / ${score.target}`,
+      groupName
+    });
+    images.push({
+      level,
+      dataUrl: `data:image/jpeg;base64,${image.toString('base64')}`,
+      caption: maneviyat.weeklyPenaltyCaption({ level, name: user.name, score })
+    });
   }
-  return { success: true, name: user.name, photoSource: photo.source };
+  return { success: true, name: user.name, photoSource: photo.source, images };
 }
 
 module.exports = {
@@ -248,5 +238,5 @@ module.exports = {
   resolveUserPhoto,
   computeWeeklyScores,
   runDailyPenaltyCheck,
-  sendPenaltyTest
+  buildPenaltyTestImages
 };

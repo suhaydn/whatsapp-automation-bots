@@ -1496,7 +1496,7 @@
                   onclick="previewPenalties()">👀 Bu haftanın skorları (gönderilmez)</button>
                 <button type="button" id="ftPenaltyTestBtn" class="btn btn-secondary"
                   style="display:block;width:100%;margin-top:8px;padding:8px 12px;font-size:12px;font-weight:600;"
-                  onclick="sendPenaltyTest()">🧪 Bana deneme görseli gönder (gruba gitmez)</button>
+                  onclick="sendPenaltyTest()">🧪 Deneme görsellerini göster (gruba gitmez)</button>
                 <div id="ftPenaltyPreviewResult" style="font-size:12px;color:#e2e8f0;margin-top:8px;display:none;"></div>
               </div>
             </div>
@@ -2771,7 +2771,7 @@
         return;
       }
       box.style.display = 'block';
-      box.textContent = 'Görseller hazırlanıyor...';
+      box.textContent = 'Görseller hazırlanıyor (birkaç saniye sürebilir)...';
       btn.disabled = true;
       try {
         const res = await fetch(`/api/group-configs/${encodeURIComponent(editingGroupConfigId)}/penalty-test`, {
@@ -2780,7 +2780,10 @@
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.success) throw new Error(data.message || data.error || 'Deneme gönderilemedi');
         const source = { whatsapp: 'WhatsApp profil fotoğrafı', site: 'site fotoğrafı', silhouette: 'siluet (fotoğraf bulunamadı)' }[data.photoSource] || data.photoSource;
-        box.innerHTML = `✅ <b>${escapeHtml(data.name || '—')}</b> için WANTED ve BUSTED denemesi botun kendi numarasına (Kendine mesaj) gönderildi.<br>Fotoğraf: ${escapeHtml(source)}`;
+        const images = (data.images || []).map(item =>
+          `<div style="margin-top:10px;"><img src="${item.dataUrl}" alt="${escapeHtml(item.level)}" style="width:100%;border-radius:8px;display:block;">`
+          + `<div style="white-space:pre-line;font-size:11px;color:var(--text-sub);margin-top:4px;">${escapeHtml(item.caption || '')}</div></div>`).join('');
+        box.innerHTML = `✅ <b>${escapeHtml(data.name || '—')}</b> için deneme görselleri (hiçbir yere gönderilmedi).<br>Fotoğraf: ${escapeHtml(source)}` + images;
       } catch (error) {
         box.textContent = '⚠️ ' + error.message;
       } finally {
