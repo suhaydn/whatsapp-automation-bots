@@ -176,6 +176,86 @@ function penaltyCaption({ level, name, misses, thresholds = DEFAULT_PENALTY_THRE
   return `⚠️ *WANTED* ⚠️\n${who} bu hafta ${misses}. kez günlük hedefi kaçırdı. ${left} kaçırma daha olursa BUSTED!`;
 }
 
+// ---------------------------------------------------------------------------
+// Haftalık skor: her bölüm günde hedefi 1 kez tamamlarsa 10, 2 kez tamamlarsa 20 puan alır.
+// Günlük hedef 30 puan, haftalık hedef 7 × 30 = 210 puan. Hafta sonunda
+// 1 günlük açık (30 puan) ve üstü → WANTED, 2 günden fazla açık (60 puandan fazla) → BUSTED.
+// ---------------------------------------------------------------------------
+const MAX_CATEGORY_MULTIPLIER = 2;
+const POINTS_PER_TARGET = 10;
+const DAILY_TARGET_POINTS = CATEGORIES.length * POINTS_PER_TARGET; // 30
+const DEFAULT_WEEKLY_THRESHOLDS = Object.freeze({ wantedDeficitDays: 1, bustedAboveDeficitDays: 2 });
+
+function roundPoints(value) {
+  return Math.round(value * 100) / 100;
+}
+
+/** Bir günlük kaydın puanı (0..60). Eski/elle girilmiş "okudum" kayıtları tam gün (30) sayılır. */
+function dailyPoints(status) {
+  if (!status || status.status !== 'okudum') return 0;
+  const hasDetail = status.quranPages != null || status.cevsenBab != null || typeof status.targetMet === 'boolean';
+  if (!hasDetail) return DAILY_TARGET_POINTS;
+  const amounts = {
+    risale: Number(status.amount) || 0,
+    kuran: Number(status.quranPages) || 0,
+    cevsen: Number(status.cevsenBab) || 0
+  };
+  let total = 0;
+  for (const category of CATEGORIES) {
+    // Hedefi 1 kez tamamlayan 10 puan, 2 kez tamamlayan 20 puan (ara değerler aşağı yuvarlanır).
+    total += POINTS_PER_TARGET * Math.min(Math.floor(Math.max(amounts[category.key], 0) / category.minimum), MAX_CATEGORY_MULTIPLIER);
+  }
+  return roundPoints(total);
+}
+
+/**
+ * Haftalık skor. Hafta Pazartesi başlar; takip veya üyelik hafta ortasında
+ * başladıysa hedef yalnızca o günlerle orantılıdır.
+ */
+function weeklyScore({ day, statusesByDate, trackingStartDate = null, userCreatedDay = null }) {
+  let start = weekStart(day);
+  if (trackingStartDate && trackingStartDate > start) start = trackingStartDate;
+  if (userCreatedDay && userCreatedDay > start) start = userCreatedDay;
+  if (start > day) return { days: 0, points: 0, target: 0, deficit: 0, deficitDays: 0, percent: null };
+  const days = daysBetween(start, day);
+  let points = 0;
+  for (const d of days) points += dailyPoints(statusesByDate.get(d));
+  points = roundPoints(points);
+  const target = days.length * DAILY_TARGET_POINTS;
+  const deficit = roundPoints(Math.max(target - points, 0));
+  return {
+    days: days.length,
+    points,
+    target,
+    deficit,
+    deficitDays: roundPoints(deficit / DAILY_TARGET_POINTS),
+    percent: target > 0 ? Math.round((points / target) * 100) : null
+  };
+}
+
+/** Haftalık açığa göre bildirim türü (null = ceza yok). */
+function weeklyPenaltyLevel(score, thresholds = DEFAULT_WEEKLY_THRESHOLDS) {
+  if (!score || !score.target) return null;
+  const eps = 1e-9;
+  if (score.deficit > thresholds.bustedAboveDeficitDays * DAILY_TARGET_POINTS + eps) return 'BUSTED';
+  if (score.deficit + eps >= thresholds.wantedDeficitDays * DAILY_TARGET_POINTS) return 'WANTED';
+  return null;
+}
+
+function formatDeficitDays(deficitDays) {
+  const rounded = Math.round(deficitDays * 10) / 10;
+  return String(rounded).replace('.', ',');
+}
+
+function weeklyPenaltyCaption({ level, name, score }) {
+  const who = name || 'Bir kardeşimiz';
+  const summary = `Haftalık skor: ${score.points} / ${score.target}`;
+  if (level === 'BUSTED') {
+    return `🚨 *BUSTED* 🚨\n${who} bu hafta 2 günden fazla okuma açığı verdi ve cezayı hak etti.\n${summary}`;
+  }
+  return `⚠️ *WANTED* ⚠️\n${who} bu hafta en az 1 günlük okuma açığı verdi.\n${summary}`;
+}
+
 module.exports = {
   POLL_MODE,
   CATEGORIES,
@@ -191,5 +271,13 @@ module.exports = {
   countWeeklyMisses,
   penaltyLevelFor,
   formatAmounts,
-  penaltyCaption
+  penaltyCaption,
+  MAX_CATEGORY_MULTIPLIER,
+  POINTS_PER_TARGET,
+  DAILY_TARGET_POINTS,
+  DEFAULT_WEEKLY_THRESHOLDS,
+  dailyPoints,
+  weeklyScore,
+  weeklyPenaltyLevel,
+  weeklyPenaltyCaption
 };

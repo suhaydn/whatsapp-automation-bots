@@ -12,6 +12,33 @@ function trDate(value = new Date()) {
   return new Date(new Date(value).getTime() + 3 * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
 
+/**
+ * Oyun verildiği okuma günü (TR saatiyle, gün 02:00'de kapanır).
+ * voteDoc.updatedAt "YYYY-MM-DD HH:mm:ss" (TR) biçimindedir; yoksa şimdiki zaman kullanılır.
+ */
+function voteLogicalDay(voteDoc, now = new Date()) {
+  const match = /^(\d{4}-\d{2}-\d{2})[ T](\d{2})/.exec(String(voteDoc?.updatedAt || ''));
+  if (match) {
+    const hour = Number(match[2]);
+    if (hour >= 2) return match[1];
+    const d = new Date(`${match[1]}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() - 1);
+    return d.toISOString().slice(0, 10);
+  }
+  return trDate(new Date(new Date(now).getTime() - 2 * 60 * 60 * 1000));
+}
+
+/** Sitedeki düzenleme politikasına göre oyun işlenebileceği günler. */
+function isVoteDateAllowed(dateStr, policy, todayKey) {
+  if (policy !== 'today' && policy !== 'today_yesterday') return true;
+  if (!dateStr || !todayKey) return true;
+  if (dateStr >= todayKey) return true; // gelecek tarihli başlıklar mevcut davranışla işlenir
+  if (policy === 'today') return false;
+  const d = new Date(`${todayKey}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - 1);
+  return dateStr === d.toISOString().slice(0, 10);
+}
+
 function createReadingSync({
   db,
   onPromotion = () => {},
@@ -482,6 +509,19 @@ function createReadingSync({
       dateStr = trDate();
     }
 
+    // Sitedeki "Üyelerin Düzenleyebileceği Günler" ayarı anket oylarına da uygulanır.
+    const policyGroupId = voteDoc.readingGroupId || poll?.readingGroupId;
+    if (policyGroupId) {
+      const policyGroup = await db.collection("usergroups").findOne(
+        { groupId: policyGroupId },
+        { projection: { readingEditPolicy: 1 } }
+      );
+      if (!isVoteDateAllowed(dateStr, policyGroup?.readingEditPolicy, voteLogicalDay(voteDoc))) {
+        console.warn(`⏰ WA anket: geç oy işlenmedi (${dateStr}, politika: ${policyGroup?.readingEditPolicy}) ${policyGroupId}`);
+        return { success: false, reason: 'late_vote' };
+      }
+    }
+
     // Oy verilmiş mi kontrol et (selectedOptions dizisi dolu mu?)
     // Maneviyat anketinde tanınan en az bir seçenek olmalı.
     const hasVoted = Array.isArray(voteDoc.selectedOptions) && voteDoc.selectedOptions.length > 0 &&
@@ -831,4 +871,4 @@ function createReadingSync({
   return { processVote, retryPending, start };
 }
 
-module.exports = { createReadingSync, trDate };
+module.exports = { createReadingSync, trDate, voteLogicalDay, isVoteDateAllowed };

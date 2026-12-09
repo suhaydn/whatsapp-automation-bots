@@ -67,10 +67,11 @@ async function resolveUserPhoto(user, { getWhatsAppPhotoUrl, siteBaseUrl, fetchI
 }
 
 /**
- * Kapanan gün için bildirim adaylarını hesaplar (gönderim yapmaz).
- * @returns {Promise<Array<{ user, level, misses }>>}
+ * Haftalık skorları hesaplar (gönderim yapmaz). Hafta Pazartesi başlar ve
+ * verilen güne kadar (dahil) sayılır.
+ * @returns {Promise<Array<{ user, score, level }>>}
  */
-async function findPenaltyCandidates({ db, readingGroupId, day, trackingStartDate, thresholds }) {
+async function computeWeeklyScores({ db, readingGroupId, day, trackingStartDate, thresholds }) {
   const users = await db.collection(`users_${readingGroupId}`)
     .find({ visibility: { $ne: 'pasif' } })
     .toArray();
@@ -87,19 +88,20 @@ async function findPenaltyCandidates({ db, readingGroupId, day, trackingStartDat
     byUser.get(key).set(status.date, status);
   }
 
-  const candidates = [];
-  for (const user of users) {
+  return users.map(user => {
     const userId = String(user._id);
-    const result = maneviyat.countWeeklyMisses({
+    const score = maneviyat.weeklyScore({
       day,
       statusesByDate: byUser.get(userId) || new Map(),
       trackingStartDate,
       userCreatedDay: maneviyat.createdDayFromObjectId(userId)
     });
-    const level = maneviyat.penaltyLevelFor(result, thresholds);
-    if (level) candidates.push({ user, level, misses: result.misses });
-  }
-  return candidates;
+    return { user, score, level: maneviyat.weeklyPenaltyLevel(score, thresholds) };
+  });
+}
+
+function isSunday(day) {
+  return new Date(`${day}T00:00:00Z`).getUTCDay() === 0;
 }
 
 /**
@@ -114,7 +116,7 @@ async function runDailyPenaltyCheck({
   send,
   getWhatsAppPhotoUrl,
   siteBaseUrl = process.env.ROTAKIP_SITE_URL || null,
-  thresholds = maneviyat.DEFAULT_PENALTY_THRESHOLDS,
+  thresholds = maneviyat.DEFAULT_WEEKLY_THRESHOLDS,
   dryRun = false
 }) {
   const readingGroupId = groupConfig.readingGroupId;
@@ -123,22 +125,32 @@ async function runDailyPenaltyCheck({
     return { success: true, day, sent: [], skipped: 'before_start' };
   }
 
-  const candidates = await findPenaltyCandidates({ db, readingGroupId, day, trackingStartDate, thresholds });
+  const scores = await computeWeeklyScores({ db, readingGroupId, day, trackingStartDate, thresholds });
+  const weekEnded = isSunday(day);
+  // Önizlemede haftanın o ana kadarki durumu gösterilir; gerçek gönderim yalnızca hafta kapanınca (Pazar → Pazartesi 02:05).
+  if (!dryRun && !weekEnded) {
+    return { success: true, day, sent: [], skipped: 'week_not_ended' };
+  }
+  const candidates = scores.filter(entry => entry.level);
   const group = await db.collection('usergroups').findOne({ groupId: readingGroupId });
   const groupName = group?.groupName || 'Ofis Maneviyat';
   const sent = [];
+  const scoreList = scores.map(({ user, score, level }) => ({
+    userId: String(user._id), name: user.name, points: score.points, target: score.target,
+    deficitDays: score.deficitDays, level
+  }));
 
-  for (const { user, level, misses } of candidates) {
+  for (const { user, level, score } of candidates) {
     const userId = String(user._id);
     const id = noticeId({ configKey, readingGroupId, userId, day });
     if (dryRun) {
-      sent.push({ userId, name: user.name, level, misses, dryRun: true });
+      sent.push({ userId, name: user.name, level, points: score.points, target: score.target, dryRun: true });
       continue;
     }
     try {
       await db.collection(NOTICES_COLLECTION).insertOne({
         _id: id, configKey, readingGroupId, groupId: groupConfig.groupId,
-        userId, name: user.name || '', day, level, misses, status: 'sending', createdAt: new Date()
+        userId, name: user.name || '', day, level, points: score.points, target: score.target, status: 'sending', createdAt: new Date()
       });
     } catch (error) {
       if (error?.code === 11000) continue; // daha önce gönderildi
@@ -151,32 +163,32 @@ async function runDailyPenaltyCheck({
         level,
         name: user.name,
         photo: photo.buffer,
-        subtitle: `Bu hafta ${misses}. kez günlük hedefi kaçırdı`,
+        subtitle: `Haftalık skor: ${score.points} / ${score.target}`,
         groupName
       });
       await send(groupConfig.groupId, {
         image,
         mimetype: 'image/jpeg',
-        caption: maneviyat.penaltyCaption({ level, name: user.name, misses, thresholds })
+        caption: maneviyat.weeklyPenaltyCaption({ level, name: user.name, score })
       });
       await db.collection(NOTICES_COLLECTION).updateOne(
         { _id: id },
         { $set: { status: 'sent', photoSource: photo.source, sentAt: new Date() } }
       );
-      sent.push({ userId, name: user.name, level, misses, photoSource: photo.source });
+      sent.push({ userId, name: user.name, level, points: score.points, target: score.target, photoSource: photo.source });
     } catch (error) {
       // Gönderilemeyen bildirim bir sonraki denemede tekrar gönderilebilsin.
       await db.collection(NOTICES_COLLECTION).deleteOne({ _id: id }).catch(() => {});
-      sent.push({ userId, name: user.name, level, misses, error: error.message });
+      sent.push({ userId, name: user.name, level, points: score.points, target: score.target, error: error.message });
     }
   }
-  return { success: true, day, sent };
+  return { success: true, day, weekEnded, sent, scores: scoreList };
 }
 
 module.exports = {
   NOTICES_COLLECTION,
   noticeId,
   resolveUserPhoto,
-  findPenaltyCandidates,
+  computeWeeklyScores,
   runDailyPenaltyCheck
 };

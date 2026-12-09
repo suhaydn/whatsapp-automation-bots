@@ -378,7 +378,8 @@ const POLL_VOTE_REASON_TEXT = Object.freeze({
   ambiguous_push_name: 'Aynı isimde birden fazla üye var',
   missing_identity: 'Oy verenin numarası/kimliği okunamadı',
   user_create_failed: 'Otomatik üye ekleme başarısız oldu',
-  invalid_date: 'Anketin tarihi anlaşılamadı'
+  invalid_date: 'Anketin tarihi anlaşılamadı',
+  late_vote: 'Eski bir ankete oy verildi; sitedeki ayara göre yalnızca bugün ve dün işleniyor'
 });
 
 /** Bir anket oyu siteye işlenemediğinde çağrılır. */

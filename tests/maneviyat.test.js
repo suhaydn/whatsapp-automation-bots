@@ -96,14 +96,17 @@ test('ceza kontrolü görsel gönderir ve aynı gün ikinci kez göndermez', asy
   const userId = '6750a0000000000000000001'; // Aralık 2024'te oluşturulmuş gibi
   const db = fakeDb({
     users: [{ _id: userId, name: 'Ahmet', phone: '905551112233' }],
-    readings: [{ userId, date: '2026-12-07', status: 'okudum', targetMet: false }]
+    // Pzt–Cum tam, Cmt–Paz boş → 2 günlük açık → WANTED
+    readings: ['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11'].map(date => ({
+      userId, date, status: 'okudum', amount: 15, quranPages: 1, cevsenBab: 10, targetMet: true
+    }))
   });
   const sent = [];
   const args = {
     db,
     groupConfig: { readingGroupId: 'ofis', groupId: '123-456@g.us', penaltyStartDate: '2026-12-07' },
     configKey: 'test',
-    day: '2026-12-08',
+    day: '2026-12-13',
     send: async (groupId, message) => sent.push({ groupId, message }),
     getWhatsAppPhotoUrl: async () => { throw new Error('not-authorized'); },
     siteBaseUrl: null
@@ -118,6 +121,11 @@ test('ceza kontrolü görsel gönderir ve aynı gün ikinci kez göndermez', asy
 
   const second = await penaltyJob.runDailyPenaltyCheck(args);
   assert.equal(second.sent.length, 0);
+  assert.equal(sent.length, 1);
+
+  // Hafta bitmeden (Pazar dışı günler) gerçek gönderim yapılmaz.
+  const midWeek = await penaltyJob.runDailyPenaltyCheck({ ...args, day: '2026-12-10' });
+  assert.equal(midWeek.skipped, 'week_not_ended');
   assert.equal(sent.length, 1);
 });
 
