@@ -59,11 +59,12 @@ const CATEGORIES = Object.freeze([
     field: 'cevsenBab',
     target: 10,
     scored: true,
+    // Cevşen asgari 10 bab: ankette yalnızca 10 Bab seçeneği var.
     options: Object.freeze([
-      ['🤲 Cevşen 5 Bab', 5],
       ['🤲 Cevşen 10 Bab', 10]
     ]),
     legacyOptions: Object.freeze([
+      ['🤲 Cevşen 5 Bab', 5],
       ['🤲 Cevşen 20 Bab', 20],
       ['🤲 Cevşen 30+ Bab', 30]
     ])

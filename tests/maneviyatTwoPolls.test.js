@@ -28,12 +28,12 @@ const risalePoll = { pollMode: 'maneviyat', options: risalePart.options };
 const digerPoll = { pollMode: 'maneviyat', options: digerPart.options };
 const day = '2026-12-11';
 
-test('günlük iki anket: Risale 5–15 tek seçim (11), diğer anket 8 seçenek', () => {
+test('günlük iki anket: Risale 5–15 tek seçim (11), diğer anket 7 seçenek', () => {
   assert.equal(risalePart.options.length, 11);
   assert.equal(risalePart.selectableCount, 1);
   assert.equal(risalePart.options[0], '📖 Risale 5 sayfa');
   assert.equal(risalePart.options[10], '📖 Risale 15 sayfa');
-  assert.equal(digerPart.options.length, 8);
+  assert.equal(digerPart.options.length, 7);
   assert.equal(digerPart.selectableCount, 0);
 });
 
