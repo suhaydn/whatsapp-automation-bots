@@ -148,6 +148,17 @@ process.on('unhandledRejection', (reason) => {
     return;
   }
   console.error('💥 Yakalanmamış Söz (Unhandled Rejection):', reason);
+
+  // 9 Aralık 23:47'de Baileys'in retry akışı (sendRetryRequest →
+  // sendPeerDataOperationMessage) "bad-request" ile çöktü; ardından bağlantı açık
+  // göründüğü hâlde bot 20 dakika hiçbir mesaj işlemedi. Bu hata görülürse soketi
+  // yeniden başlat (QR gerekmez, normal 500 kopmalarındaki gibi birkaç saniyede bağlanır).
+  if (errStr.includes('sendRetryRequest') || errStr.includes('sendPeerDataOperationMessage')) {
+    console.error('🔄 Baileys retry akışı çöktü; bağlantı donmasın diye WhatsApp soketi yeniden başlatılıyor...');
+    if (sock) {
+      try { sock.end(new Error('Retry flow crashed, auto-reconnect')); } catch (e) { }
+    }
+  }
 });
 
 
@@ -242,6 +253,7 @@ function getDailyPollTitle(customTitle = null) {
 let makeWASocket = null;
 let useMultiFileAuthState = null;
 let initAuthCreds = null;
+let makeCacheableSignalKeyStore = null;
 let BufferJSON = null;
 let DisconnectReason = null;
 let fetchLatestWaWebVersion = null;
@@ -302,6 +314,7 @@ async function loadBaileys() {
     makeWASocket = baileys.default || baileys.makeWASocket;
     useMultiFileAuthState = baileys.useMultiFileAuthState;
     initAuthCreds = baileys.initAuthCreds;
+    makeCacheableSignalKeyStore = baileys.makeCacheableSignalKeyStore;
     BufferJSON = baileys.BufferJSON;
     DisconnectReason = baileys.DisconnectReason;
     fetchLatestWaWebVersion = baileys.fetchLatestWaWebVersion;
@@ -335,31 +348,100 @@ function describeDisconnectError(error) {
   return parts.filter(Boolean).join(' | ').slice(0, 500);
 }
 
+// Çözülemeyen mesajlar için bekleyen uyarılar. Baileys çözemediği mesaj için
+// gönderene otomatik "retry" ister; telefon mesajı yeni anahtarla tekrar gönderirse
+// aynı mesaj kimliği birkaç saniye içinde çözülmüş olarak yeniden gelir. Bu yüzden
+// uyarıyı hemen değil, retry süresi dolduktan sonra ve mesaj hâlâ çözülmediyse gönderiyoruz.
+const DECRYPT_ALERT_DELAY_MS = 120 * 1000;
+
+// Sessiz kopma bekçisi: bot bağlı görünürken gruplardan uzun süre mesaj gelmezse uyarır.
+const INBOUND_SILENCE_HOURS = Number(process.env.INBOUND_SILENCE_HOURS) > 0 ? Number(process.env.INBOUND_SILENCE_HOURS) : 4;
+let lastInboundGroupMessageAt = null;
+let inboundSilenceTimer = null;
+
+function noteInboundGroupMessage(msg) {
+  const jid = msg?.key?.remoteJid;
+  if (!msg?.key?.fromMe && typeof jid === 'string' && jid.endsWith('@g.us')) {
+    lastInboundGroupMessageAt = Date.now();
+  }
+}
+
+function startInboundSilenceWatchdog() {
+  if (inboundSilenceTimer) return;
+  inboundSilenceTimer = setInterval(() => {
+    try {
+      const trHour = Number(new Date().toLocaleString('en-GB', { timeZone: 'Europe/Istanbul', hour: '2-digit', hour12: false }));
+      const silent = adminAlerts.isInboundSilent({
+        lastInboundAt: lastInboundGroupMessageAt,
+        thresholdMs: INBOUND_SILENCE_HOURS * 60 * 60 * 1000,
+        isConnected: state.status === 'READY',
+        trHour
+      });
+      if (silent) {
+        const silentMinutes = Math.round((Date.now() - lastInboundGroupMessageAt) / 60000);
+        console.warn(`🔕 ${silentMinutes} dakikadır gruplardan mesaj gelmedi; bot sessizce kopmuş olabilir.`);
+        adminAlerts.onInboundSilence(silentMinutes);
+      }
+    } catch (e) { }
+  }, 10 * 60 * 1000);
+  if (typeof inboundSilenceTimer.unref === 'function') inboundSilenceTimer.unref();
+}
+const pendingDecryptAlerts = new Map();
+
+function getDecryptTrackingKey(msg) {
+  const id = msg?.key?.id;
+  if (!id) return null;
+  return `${msg.key.remoteJid || ''}|${id}`;
+}
+
 /**
  * Şifresi çözülemeyen (CIPHERTEXT) mesajları görünür kılar.
  * Baileys logger'ı sessiz olduğu için bu hatalar daha önce hiç görünmüyordu.
+ * Aynı mesaj daha sonra çözülürse uyarı iptal edilir ve logda belirtilir.
  */
 function logUndecryptableMessage(msg, upsertType) {
   try {
     const cipherStub = proto?.WebMessageInfo?.StubType?.CIPHERTEXT;
-    if (cipherStub === undefined || msg?.messageStubType !== cipherStub) return;
+    const trackingKey = getDecryptTrackingKey(msg);
+
+    if (cipherStub === undefined || msg?.messageStubType !== cipherStub) {
+      // Daha önce çözülemeyen mesaj retry sonrası çözüldü mü?
+      if (trackingKey && msg?.message && pendingDecryptAlerts.has(trackingKey)) {
+        const pending = pendingDecryptAlerts.get(trackingKey);
+        clearTimeout(pending.timer);
+        pendingDecryptAlerts.delete(trackingKey);
+        const seconds = Math.round((Date.now() - pending.firstSeenAt) / 1000);
+        console.log(`✅ Çözülemeyen mesaj retry sonrası çözüldü (${seconds} sn) — gönderen: ${pending.senderLabel}`);
+      }
+      return;
+    }
+
     const sender = msg.key?.participant || msg.key?.remoteJid || 'bilinmiyor';
     const reason = (msg.messageStubParameters || []).join(' ') || 'neden yok';
     console.warn(
       `🔐 Mesaj çözülemedi (${upsertType}) — grup/sohbet: ${msg.key?.remoteJid}, gönderen: ${sender}, ` +
-      `ad: ${msg.pushName || '-'}, neden: ${reason}`
+      `ad: ${msg.pushName || '-'}, neden: ${reason}. Retry bekleniyor...`
     );
     const remoteJid = msg.key?.remoteJid;
-    if (remoteJid && remoteJid.endsWith('@g.us')) {
+    if (!remoteJid || !remoteJid.endsWith('@g.us') || !trackingKey) return;
+    if (pendingDecryptAlerts.has(trackingKey)) return; // aynı mesajın tekrar denemesi
+
+    const senderLabel = msg.pushName || sender;
+    const timer = setTimeout(() => {
+      pendingDecryptAlerts.delete(trackingKey);
+      console.warn(`❌ Mesaj ${DECRYPT_ALERT_DELAY_MS / 1000} sn içinde çözülemedi — gönderen: ${senderLabel}, neden: ${reason}`);
       resolveGroupConfigForWhatsAppGroup(remoteJid).then(config => {
         if (!config) return;
+        const groupLabel = targetGroupInfoById.get(remoteJid) || config.readingGroupId || remoteJid;
         adminAlerts.onUnprocessedMessage({
-          reason: `Bot mesajın şifresini çözemedi (${reason}). Birkaç kez tekrarlarsa oturum bozulmuş olabilir.`,
-          sender: msg.pushName || sender,
+          sender: `${senderLabel} (grup: ${groupLabel})`,
+          reason: `Bot mesajın/oyun şifresini çözemedi (${reason}), otomatik tekrar deneme de sonuç vermedi. Birkaç kez tekrarlarsa oturum bozulmuş olabilir.`,
           key: 'decrypt'
         });
       }).catch(() => { });
-    }
+    }, DECRYPT_ALERT_DELAY_MS);
+    if (typeof timer.unref === 'function') timer.unref();
+    pendingDecryptAlerts.set(trackingKey, { timer, firstSeenAt: Date.now(), senderLabel });
   } catch (e) { }
 }
 
@@ -1607,11 +1689,17 @@ async function initWhatsAppClient(onlyIfSessionExists = false) {
 
     const version = await resolveWaWebVersion();
 
+    const baileysLogger = pino({ level: 'silent' });
+    // Signal anahtarlarını bellekte önbellekle: aynı anahtar için tekrar tekrar
+    // MongoDB okuması yapılmaz ve eşzamanlı okuma/yazma yarışları azalır.
+    const socketAuth = typeof makeCacheableSignalKeyStore === 'function'
+      ? { creds: authState.creds, keys: makeCacheableSignalKeyStore(authState.keys, baileysLogger) }
+      : authState;
+
     sock = makeWASocket({
       ...(version ? { version } : {}),
-      auth: authState,
-      logger: pino({ level: 'silent' }),
-      printQRInTerminal: false,
+      auth: socketAuth,
+      logger: baileysLogger,
       browser: Browsers ? Browsers.ubuntu('Chrome') : ['Ubuntu', 'Chrome', '20.0.04'],
       keepAliveIntervalMs: 30000,
       connectTimeoutMs: 60000,
@@ -1735,6 +1823,8 @@ async function initWhatsAppClient(onlyIfSessionExists = false) {
         };
         console.log('✅ WhatsApp Baileys İstemcisi Hazır! Bağlı Kullanıcı:', state.userInfo.pushname);
         adminAlerts.onConnectionOpen();
+        if (!lastInboundGroupMessageAt) lastInboundGroupMessageAt = Date.now();
+        startInboundSilenceWatchdog();
 
         // Botun kendi LID -> Telefon numarası eşleşmesini önbelleğe kaydet
         if (sock.user?.id && sock.user?.lid) {
@@ -1772,6 +1862,7 @@ async function initWhatsAppClient(onlyIfSessionExists = false) {
     // ================================================================
     sock.ev.on('messages.upsert', async ({ messages: msgs, type }) => {
       for (const msg of msgs) {
+        noteInboundGroupMessage(msg);
         logUndecryptableMessage(msg, type);
         // 1) Anket oluşturma mesajlarını yakala
         const rawMsg = getRawMessage(msg);

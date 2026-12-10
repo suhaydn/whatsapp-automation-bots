@@ -420,6 +420,33 @@ function sendTestAlert(settings = cachedSettings) {
   });
 }
 
+/**
+ * Bot bağlı görünürken uzun süre hiçbir grup mesajı gelmemesi ("sessiz kopma")
+ * durumunu tespit eder. Bu durumda WhatsApp bağlantıyı kapatmadığı için başka
+ * hiçbir uyarı tetiklenmez; mesajlar sessizce kaybolur.
+ */
+function isInboundSilent({ lastInboundAt, now = Date.now(), thresholdMs, isConnected, trHour, activeFromHour = 8, activeToHour = 23 }) {
+  if (!isConnected || !lastInboundAt || !(thresholdMs > 0)) return false;
+  if (typeof trHour === 'number' && (trHour < activeFromHour || trHour >= activeToHour)) return false;
+  return now - lastInboundAt >= thresholdMs;
+}
+
+function onInboundSilence(silentMinutes) {
+  const hours = Math.floor(silentMinutes / 60);
+  const minutes = silentMinutes % 60;
+  const duration = hours > 0 ? `${hours} saat${minutes ? ` ${minutes} dk` : ''}` : `${minutes} dk`;
+  return sendAlert('connection', {
+    key: 'inbound-silence',
+    title: 'Bot mesaj almıyor olabilir',
+    message: `Bot WhatsApp'a bağlı görünüyor ama ${duration}dir gruplardan hiç mesaj gelmedi. ` +
+      'Okuma mesajları işlenmiyor olabilir. Gruba bir deneme mesajı atıp tepki gelip gelmediğine bakın; ' +
+      'gelmiyorsa Render loglarını kontrol edin, gerekirse panelden yeniden QR okutun.',
+    priority: 4,
+    tags: ['warning'],
+    cooldownMs: 6 * 60 * 60 * 1000
+  });
+}
+
 module.exports = {
   DEFAULT_ALERT_SETTINGS,
   TOPIC_REGEX,
@@ -431,6 +458,8 @@ module.exports = {
   onConnectionClosed,
   onConnectionOpen,
   onUnprocessedMessage,
+  isInboundSilent,
+  onInboundSilence,
   onPollVoteNotProcessed,
   onAutomationFailure,
   getLastAlertError: () => lastAlertError,
