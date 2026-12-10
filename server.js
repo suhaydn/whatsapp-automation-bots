@@ -25,7 +25,7 @@ const {
   completeCongratulation, getReadingGroupUser,
   listReadingGroupUsersForLeaguePrefs, updateLeagueCongratulationDelivery,
   normalizeLeagueCongratulationDelivery, verifyReadingGroupAdmin,
-  listReadingGroupUsersForPhoneEdit, updateReadingGroupUserPhone,
+  listReadingGroupUsersForPhoneEdit, updateReadingGroupUserPhone, requeueUnmatchedVotes,
   updateReadingGroupUserVoterLid,
   reserveRandomReminder, releaseReminderReservation
 } = require('./db');
@@ -2006,12 +2006,23 @@ async function initWhatsAppClient(onlyIfSessionExists = false) {
               voteKey.participantAlt,
               voterJid
             ], currentGroupId);
+            // Baileys 7 oyu WASM ile çözüyor ve seçenek özetlerini Buffer değil
+            // Uint8Array olarak veriyor. getAggregateVotesInPollMessage özeti
+            // toString() ile karşılaştırdığı için Uint8Array'de hiçbir seçenek
+            // eşleşmiyor ("Unknown") ve oy geri çekilmiş sanılıp siliniyordu.
+            const normalizedPollUpdate = {
+              ...pollUpdate,
+              vote: {
+                ...pollUpdate.vote,
+                selectedOptions: (pollUpdate.vote.selectedOptions || []).map(hash => Buffer.from(hash))
+              }
+            };
             const aggregatedVotes = getAggregateVotesInPollMessage({
               message: pollMsg.message,
-              pollUpdates: [pollUpdate]
+              pollUpdates: [normalizedPollUpdate]
             }, sock.user?.id);
             const selectedOptions = (aggregatedVotes || [])
-              .filter(option => option.voters?.length > 0)
+              .filter(option => option.voters?.length > 0 && option.name !== 'Unknown')
               .map(option => normalizePollOptionLabel(option.name));
             // Seçili hash varsa fakat çözülemiyorsa bunu oy geri çekme sayma.
             if (pollUpdate.vote.selectedOptions?.length > 0 && selectedOptions.length === 0) continue;
@@ -4082,6 +4093,10 @@ app.put('/api/reading-group-phones/:userId', async (req, res) => {
     const result = await updateReadingGroupUserPhone(scope.readingGroupId, userId, phone);
     if (!result.success) {
       return res.status(400).json(result);
+    }
+    if (result.phone) {
+      // Numara eklenmeden önce "üye bulunamadı" diye atlanan oyları geri getir.
+      void requeueUnmatchedVotes({ phone: result.phone }).catch(() => { });
     }
     const lidMapping = result.phone
       ? await syncLidMappingForPhone(result.phone, String(scope.groupConfig?.groupId || '').trim())

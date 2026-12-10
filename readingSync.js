@@ -1,5 +1,6 @@
 // WhatsApp oylarından okuma durumuna dönüşüm; RoTaKip sunucusundan bağımsızdır.
 const bcrypt = require('bcryptjs');
+const { randomUUID } = require('crypto');
 const { ObjectId, Int32 } = require('mongodb');
 const {
   validateTextVoteSelectedOptions,
@@ -862,13 +863,57 @@ function createReadingSync({
     } finally { scanning = false; }
   }
 
+  // Üye sitede bulunamadığı için atlanan oylar, üyenin telefonu/LID'si sonradan
+  // kaydedildiğinde kendiliğinden yeniden denenmez (senkron sürümü "işlendi" olarak
+  // işaretlenir). Bu fonksiyon, artık bir üyeyle eşleşen bu oyları yeniden kuyruğa alır.
+  const REQUEUE_REASONS = ['user_not_found', 'missing_identity'];
+  async function requeueUnmatchedVotes({ sinceDays = 14, phone = null } = {}) {
+    let requeued = 0;
+    try {
+      const scope = await getScope();
+      if (!scope) return 0;
+      const cutoff = trDate(new Date(Date.now() - sinceDays * 24 * 60 * 60 * 1000));
+      const onlyPhone = phone ? formatPhoneNumber(phone) : null;
+      for (const name of ['poll_votes', 'text_votes']) {
+        const votes = await db.collection(name).find({
+          $and: [scope, { syncStatus: 'ignored', syncReason: { $in: REQUEUE_REASONS } }]
+        }).toArray();
+        for (const vote of votes) {
+          if (!vote.readingGroupId) continue;
+          if (voteLogicalDay(vote) < cutoff) continue;
+          const votePhone = formatPhoneNumber(vote.voterPhone || '');
+          if (onlyPhone && votePhone !== onlyPhone) continue;
+          const voterLid = normalizeVoterLid(vote.voterLid);
+          const { users } = getGroupCollections(vote.readingGroupId);
+          const match = await findUserByPhoneOrVoterLid(users, votePhone, voterLid);
+          if (!match.user) continue;
+          const result = await db.collection(name).updateOne(
+            { _id: vote._id, syncStatus: 'ignored' },
+            {
+              $set: { syncVersion: randomUUID(), syncStatus: 'pending', syncAttempts: 0 },
+              $unset: { syncReason: 1 }
+            }
+          );
+          if (result.modifiedCount) requeued += 1;
+        }
+      }
+      if (requeued > 0) {
+        console.log(`🔁 Üye eşleşmediği için atlanan ${requeued} oy, artık eşleştiği için yeniden işleniyor.`);
+        void retryPending();
+      }
+    } catch (error) {
+      console.error('Atlanan oyları yeniden kuyruğa alma hatası:', error.message);
+    }
+    return requeued;
+  }
+
   function start() {
-    void retryPending();
+    void retryPending().then(() => requeueUnmatchedVotes());
     const timer = setInterval(retryPending, 10000);
     timer.unref();
     return () => clearInterval(timer);
   }
-  return { processVote, retryPending, start };
+  return { processVote, retryPending, requeueUnmatchedVotes, start };
 }
 
 module.exports = { createReadingSync, trDate, voteLogicalDay, isVoteDateAllowed };

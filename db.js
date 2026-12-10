@@ -15,6 +15,11 @@ let readingSync = null;
 let promotionHandler = () => {};
 function setPromotionHandler(handler) { promotionHandler = handler; }
 
+async function requeueUnmatchedVotes(options) {
+  if (!readingSync) return 0;
+  return readingSync.requeueUnmatchedVotes(options);
+}
+
 async function syncSavedVote(collection, filter) {
   if (!readingSync) {
     return { status: 'pending', reason: 'sync_not_ready' };
@@ -2174,6 +2179,7 @@ async function releaseReminderReservation(configKey, groupId, reminderId) {
 }
 
 module.exports = {
+  requeueUnmatchedVotes,
   setPromotionHandler,
   connectDB,
   isDBEnabled,
