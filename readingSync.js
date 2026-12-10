@@ -263,8 +263,12 @@ function createReadingSync({
   }
 
   /** Ofis Maneviyat anketi: Risale (amount), Kuran ve Cevşen ayrı alanlara yazılır. */
-  async function upsertManeviyatReadingStatus(readingStatuses, userId, dateStr, selectedOptions) {
-    const parsed = maneviyat.parseSelection(selectedOptions);
+  async function upsertManeviyatReadingStatus(readingStatuses, userId, dateStr, selectedOptions, user = null) {
+    const parsed = maneviyat.parseSelection(selectedOptions, dateStr, user);
+    // Tesbihat ankete eklendiği günden itibaren her zaman yazılır (işaretlenmediyse 0);
+    // önceki günlerde yalnızca işaretlendiyse yazılır.
+    const writeTesbihat = parsed.tesbihat > 0 || dateStr >= maneviyat.TESBIHAT_START_DATE;
+    if (!writeTesbihat) parsed.tesbihat = null;
     const update = {
       $set: {
         userId,
@@ -276,11 +280,18 @@ function createReadingSync({
         updatedAt: new Date()
       }
     };
+    const unset = {};
+    if (writeTesbihat) {
+      update.$set.tesbihatVakit = parsed.tesbihat;
+    } else {
+      unset.tesbihatVakit = 1;
+    }
     if (parsed.risale > 0) {
       update.$set.amount = parsed.risale;
     } else {
-      update.$unset = { amount: 1 };
+      unset.amount = 1;
     }
+    if (Object.keys(unset).length) update.$unset = unset;
     await readingStatuses.findOneAndUpdate(
       { userId, date: dateStr },
       update,
@@ -289,7 +300,7 @@ function createReadingSync({
     return parsed;
   }
 
-  const MANEVIYAT_OPTION_SET = new Set(maneviyat.POLL_OPTIONS);
+  const MANEVIYAT_OPTION_SET = new Set(maneviyat.ALL_OPTIONS);
   function isManeviyatPoll(poll) {
     if (poll?.pollMode === maneviyat.POLL_MODE) return true;
     // Telefondan elle aynı seçeneklerle açılan anketler de tanınsın.
@@ -298,9 +309,9 @@ function createReadingSync({
   }
 
   /** Anket türüne göre doğru kayıt biçimini seçer; log etiketi döner. */
-  async function upsertPollReading(poll, readingStatuses, userId, dateStr, selectedOptions) {
+  async function upsertPollReading(poll, readingStatuses, userId, dateStr, selectedOptions, user = null) {
     if (isManeviyatPoll(poll)) {
-      const parsed = await upsertManeviyatReadingStatus(readingStatuses, userId, dateStr, selectedOptions);
+      const parsed = await upsertManeviyatReadingStatus(readingStatuses, userId, dateStr, selectedOptions, user);
       return `${maneviyat.formatAmounts(parsed)}${parsed.targetMet ? ' ✅' : ' (eksik)'}`;
     }
     await upsertReadingStatusWithAmount(readingStatuses, userId, dateStr, selectedOptions);
@@ -557,7 +568,7 @@ function createReadingSync({
 
         if (hasVoted) {
           // Kullanıcı oy vermiş -> readingstatuses_<groupId> koleksiyonuna "okudum" kaydı ekle/güncelle
-          const label = await upsertPollReading(poll, readingStatuses, userId, dateStr, voteDoc.selectedOptions);
+          const label = await upsertPollReading(poll, readingStatuses, userId, dateStr, voteDoc.selectedOptions, user);
           console.log(`✅ WA anket: ${user.name} ${dateStr} ${label} ${targetGroupId}`);
 
           // Lig atlama kontrolü: okuma kaydı eklendikten sonra yeni ligi kontrol et
@@ -596,7 +607,7 @@ function createReadingSync({
           const userId = user._id.toString();
 
           if (hasVoted) {
-            const label = await upsertPollReading(poll, readingStatuses, userId, dateStr, voteDoc.selectedOptions);
+            const label = await upsertPollReading(poll, readingStatuses, userId, dateStr, voteDoc.selectedOptions, user);
             console.log(`✅ WA anket: ${user.name} ${dateStr} ${label} ${group.groupId}`);
 
             // Lig atlama kontrolü: okuma kaydı eklendikten sonra yeni ligi kontrol et

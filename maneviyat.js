@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Ofis Maneviyat modu: tek çoklu seçimli anketle günlük Risale / Kuran / Cevşen
+ * Ofis Maneviyat modu: tek çoklu seçimli anketle günlük Risale / Kuran / Cevşen / Tesbihat
  * takibi ve haftalık kaçırma sayımına göre WANTED / BUSTED cezaları.
  *
  * Bu dosya saf iş kurallarını taşır (WhatsApp ve veritabanına dokunmaz),
@@ -10,15 +10,27 @@
 
 const POLL_MODE = 'maneviyat';
 
+// Tesbihat bu tarihten itibaren puana dahildir (öncesinde ankette yoktu).
+const TESBIHAT_START_DATE = '2026-12-11';
+
 // WhatsApp anketi en fazla 12 seçenek alır. Her bölümden bir seçenek işaretlenir.
+// Puan: Risale (15 sayfa), Kuran (1 sayfa), Cevşen (10 bab) ve Tesbihat (5 vakit) eşit
+// ağırlıktadır; her bölüm hedefe oranla puan alır, hedefin üstü sayılmaz. Üye kaydında
+// quranExempt: true olanlar için Kuran puanlanmaz (geçici istisna). legacyOptions: eski anketlerdeki seçenekler (eski oylar okunabilsin diye).
 const CATEGORIES = Object.freeze([
   Object.freeze({
     key: 'risale',
     label: 'Risale',
     unit: 'sayfa',
-    minimum: 15,
+    field: 'amount',
+    target: 15,
+    scored: true,
     options: Object.freeze([
-      ['📖 Risale 15 sayfa', 15],
+      ['📖 Risale 5 sayfa', 5],
+      ['📖 Risale 10 sayfa', 10],
+      ['📖 Risale 15 sayfa', 15]
+    ]),
+    legacyOptions: Object.freeze([
       ['📖 Risale 20 sayfa', 20],
       ['📖 Risale 25 sayfa', 25],
       ['📖 Risale 30 sayfa', 30],
@@ -30,9 +42,15 @@ const CATEGORIES = Object.freeze([
     key: 'kuran',
     label: 'Kuran',
     unit: 'sayfa',
-    minimum: 1,
+    field: 'quranPages',
+    target: 1,
+    scored: true,
+    // Bazı üyeler için (users kaydında quranExempt: true) geçici olarak puanlanmaz.
+    exemptFlag: 'quranExempt',
     options: Object.freeze([
-      ['📗 Kuran 1 sayfa', 1],
+      ['📗 Kuran 1 sayfa', 1]
+    ]),
+    legacyOptions: Object.freeze([
       ['📗 Kuran 2 sayfa', 2],
       ['📗 Kuran 3+ sayfa', 3]
     ])
@@ -41,20 +59,52 @@ const CATEGORIES = Object.freeze([
     key: 'cevsen',
     label: 'Cevşen',
     unit: 'Bab',
-    minimum: 10,
+    field: 'cevsenBab',
+    target: 10,
+    scored: true,
     options: Object.freeze([
-      ['🤲 Cevşen 10 Bab', 10],
+      ['🤲 Cevşen 5 Bab', 5],
+      ['🤲 Cevşen 10 Bab', 10]
+    ]),
+    legacyOptions: Object.freeze([
       ['🤲 Cevşen 20 Bab', 20],
       ['🤲 Cevşen 30+ Bab', 30]
     ])
+  }),
+  Object.freeze({
+    key: 'tesbihat',
+    label: 'Tesbihat',
+    unit: 'vakit',
+    field: 'tesbihatVakit',
+    target: 5,
+    scored: true,
+    startDate: TESBIHAT_START_DATE,
+    options: Object.freeze([
+      ['📿 Tesbihat 1 vakit', 1],
+      ['📿 Tesbihat 2 vakit', 2],
+      ['📿 Tesbihat 3 vakit', 3],
+      ['📿 Tesbihat 4 vakit', 4],
+      ['📿 Tesbihat 5 vakit', 5]
+    ]),
+    legacyOptions: Object.freeze([])
   })
 ]);
 
+const SCORED_CATEGORIES = Object.freeze(CATEGORIES.filter(category => category.scored));
+
+/** Üyeye göre puanlanan bölümler (ör. quranExempt üyede Kuran çıkar). */
+function scoredCategoriesFor(user = null) {
+  return SCORED_CATEGORIES.filter(category => !(category.exemptFlag && user && user[category.exemptFlag] === true));
+}
+
 const POLL_OPTIONS = Object.freeze(CATEGORIES.flatMap(category => category.options.map(([label]) => label)));
+/** Yeni ve eski anketlerdeki tüm Maneviyat seçenekleri (elle açılan anketleri tanımak için). */
+const ALL_OPTIONS = Object.freeze(CATEGORIES.flatMap(category =>
+  [...category.options, ...category.legacyOptions].map(([label]) => label)));
 
 const OPTION_LOOKUP = new Map();
 for (const category of CATEGORIES) {
-  for (const [label, value] of category.options) {
+  for (const [label, value] of [...category.options, ...category.legacyOptions]) {
     OPTION_LOOKUP.set(normalizeLabel(label), { category: category.key, value });
   }
 }
@@ -69,22 +119,34 @@ function normalizeLabel(label) {
  * Anket seçimlerini bölüm bölüm miktara çevirir. Aynı bölümden birden fazla
  * seçenek işaretlendiyse en yükseği alınır. Tanınmayan seçenekler yok sayılır.
  * @param {string[]} selectedOptions
- * @returns {{ risale: number, kuran: number, cevsen: number, recognized: number, targetMet: boolean }}
+ * @param {string|null} date  Okuma günü (YYYY-MM-DD); Tesbihat başlangıcı için.
  */
-function parseSelection(selectedOptions) {
-  const result = { risale: 0, kuran: 0, cevsen: 0, recognized: 0, targetMet: false };
+function parseSelection(selectedOptions, date = null, user = null) {
+  const result = { risale: 0, kuran: 0, cevsen: 0, tesbihat: 0, recognized: 0, targetMet: false };
   for (const option of Array.isArray(selectedOptions) ? selectedOptions : []) {
     const match = OPTION_LOOKUP.get(normalizeLabel(option));
     if (!match) continue;
     result.recognized += 1;
     result[match.category] = Math.max(result[match.category], match.value);
   }
-  result.targetMet = isTargetMet(result);
+  result.targetMet = isTargetMet(result, date, user);
   return result;
 }
 
-function isTargetMet(amounts = {}) {
-  return CATEGORIES.every(category => Number(amounts[category.key] || 0) >= category.minimum);
+/** Tesbihat bu gün için puana/hedefe dahil mi? */
+function isCategoryActive(category, date, value) {
+  if (!category.startDate) return true;
+  if (value != null) return true;
+  return !date || date >= category.startDate;
+}
+
+/** Üye için puanlanan bölümlerin hepsi hedefte mi? */
+function isTargetMet(amounts = {}, date = null, user = null) {
+  return scoredCategoriesFor(user).every(category => {
+    const value = amounts[category.key];
+    if (category.startDate && date && date < category.startDate && !value) return true;
+    return Number(value || 0) >= category.target;
+  });
 }
 
 function addDays(dateStr, days) {
@@ -163,7 +225,13 @@ function penaltyLevelFor({ misses, missedToday }, thresholds = DEFAULT_PENALTY_T
 
 function formatAmounts(amounts) {
   return CATEGORIES
-    .map(category => `${category.label} ${amounts[category.key] || 0}${category.key === 'cevsen' ? ' Bab' : ''}`)
+    .filter(category => category.key !== 'tesbihat' || amounts.tesbihat != null)
+    .map(category => {
+      const value = amounts[category.key] || 0;
+      if (category.key === 'cevsen') return `${category.label} ${value} Bab`;
+      if (category.key === 'tesbihat') return `${category.label} ${value}/5 vakit`;
+      return `${category.label} ${value}`;
+    })
     .join(' · ');
 }
 
@@ -177,56 +245,53 @@ function penaltyCaption({ level, name, misses, thresholds = DEFAULT_PENALTY_THRE
 }
 
 // ---------------------------------------------------------------------------
-// Haftalık skor: her bölüm günde hedefi 1 kez tamamlarsa 10, 2 kez tamamlarsa 20 puan alır.
-// Günlük hedef 30 puan, haftalık hedef 7 × 30 = 210 puan. Bir günün fazlası yalnızca
-// bir önceki günün açığını kapatır. Hafta sonunda
-// 1 günlük açık (30 puan) ve üstü → WANTED, 2 günden fazla açık (60 puandan fazla) → BUSTED.
+// Haftalık skor (yüzdelik): Risale 15 sayfa, Cevşen 10 bab ve Tesbihat 5 vakit eşit
+// ağırlıktadır (Kuran 1 sayfa da; quranExempt üyede Kuran çıkar). Her bölüm
+// min(değer / hedef, 1) oranında puan alır; günlük en fazla 30 puan (%100).
+// Hedefin üstü ve fazla okuma başka güne aktarılmaz.
+// Tesbihat TESBIHAT_START_DATE'ten önceki günlerde (kayıtta yoksa) hesaba katılmaz.
+// Haftalık hedef 7 × 30 = 210. 1 günlük açık (30 puan) ve üstü → WANTED,
+// 2 günden fazla açık (60 puandan fazla) → BUSTED. Site (RoTaKip) ile aynı kural.
 // ---------------------------------------------------------------------------
-const MAX_CATEGORY_MULTIPLIER = 2;
-const POINTS_PER_TARGET = 10;
-const DAILY_TARGET_POINTS = CATEGORIES.length * POINTS_PER_TARGET; // 30
+const DAILY_TARGET_POINTS = 30;
 const DEFAULT_WEEKLY_THRESHOLDS = Object.freeze({ wantedDeficitDays: 1, bustedAboveDeficitDays: 2 });
 
 function roundPoints(value) {
   return Math.round(value * 100) / 100;
 }
 
-/** Bir günlük kaydın puanı (0..60). Eski/elle girilmiş "okudum" kayıtları tam gün (30) sayılır. */
-function dailyPoints(status) {
+function hasDetailFields(status) {
+  return CATEGORIES.some(category => category.field !== 'amount' && status[category.field] != null);
+}
+
+/** Bir günlük kaydın puanı (0..30). Eski/elle girilmiş "okudum" kayıtları tam gün (30) sayılır. */
+function dailyPoints(status, date = status?.date, user = null) {
   if (!status || status.status !== 'okudum') return 0;
-  const hasDetail = status.quranPages != null || status.cevsenBab != null || typeof status.targetMet === 'boolean';
-  if (!hasDetail) return DAILY_TARGET_POINTS;
-  const amounts = {
-    risale: Number(status.amount) || 0,
-    kuran: Number(status.quranPages) || 0,
-    cevsen: Number(status.cevsenBab) || 0
-  };
-  let total = 0;
-  for (const category of CATEGORIES) {
-    // Hedefi 1 kez tamamlayan 10 puan, 2 kez tamamlayan 20 puan (ara değerler aşağı yuvarlanır).
-    total += POINTS_PER_TARGET * Math.min(Math.floor(Math.max(amounts[category.key], 0) / category.minimum), MAX_CATEGORY_MULTIPLIER);
+  if (!hasDetailFields(status) && typeof status.targetMet !== 'boolean') return DAILY_TARGET_POINTS;
+  let ratioSum = 0;
+  let sectionCount = 0;
+  for (const category of scoredCategoriesFor(user)) {
+    const raw = status[category.field];
+    if (!isCategoryActive(category, date, raw)) continue;
+    const value = Math.max(Number(raw) || 0, 0);
+    ratioSum += Math.min(value / category.target, 1);
+    sectionCount += 1;
   }
-  return roundPoints(total);
+  if (!sectionCount) return 0;
+  return roundPoints(DAILY_TARGET_POINTS * ratioSum / sectionCount);
 }
 
 /**
  * Haftalık skor. Hafta Pazartesi başlar; takip veya üyelik hafta ortasında
  * başladıysa hedef yalnızca o günlerle orantılıdır.
  */
-function weeklyScore({ day, statusesByDate, trackingStartDate = null, userCreatedDay = null }) {
+function weeklyScore({ day, statusesByDate, trackingStartDate = null, userCreatedDay = null, user = null }) {
   let start = weekStart(day);
   if (trackingStartDate && trackingStartDate > start) start = trackingStartDate;
   if (userCreatedDay && userCreatedDay > start) start = userCreatedDay;
   if (start > day) return { days: 0, points: 0, target: 0, deficit: 0, deficitDays: 0, percent: null };
   const days = daysBetween(start, day);
-  // Her gün en fazla 30 puan sayılır; fazlası yalnızca bir önceki günün açığını kapatır, artanı yanar.
-  const effective = days.map(d => Math.min(dailyPoints(statusesByDate.get(d)), DAILY_TARGET_POINTS));
-  days.forEach((d, index) => {
-    const surplus = dailyPoints(statusesByDate.get(d)) - DAILY_TARGET_POINTS;
-    if (surplus > 0 && index > 0) {
-      effective[index - 1] += Math.min(surplus, DAILY_TARGET_POINTS - effective[index - 1]);
-    }
-  });
+  const effective = days.map(d => Math.min(dailyPoints(statusesByDate.get(d), d, user), DAILY_TARGET_POINTS));
   const points = roundPoints(effective.reduce((sum, value) => sum + value, 0));
   const target = days.length * DAILY_TARGET_POINTS;
   const deficit = roundPoints(Math.max(target - points, 0));
@@ -266,6 +331,7 @@ function weeklyPenaltyCaption({ level, name, score }) {
 module.exports = {
   POLL_MODE,
   CATEGORIES,
+  scoredCategoriesFor,
   POLL_OPTIONS,
   DEFAULT_PENALTY_THRESHOLDS,
   parseSelection,
@@ -279,8 +345,8 @@ module.exports = {
   penaltyLevelFor,
   formatAmounts,
   penaltyCaption,
-  MAX_CATEGORY_MULTIPLIER,
-  POINTS_PER_TARGET,
+  TESBIHAT_START_DATE,
+  ALL_OPTIONS,
   DAILY_TARGET_POINTS,
   DEFAULT_WEEKLY_THRESHOLDS,
   dailyPoints,

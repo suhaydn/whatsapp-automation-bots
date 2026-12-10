@@ -5,23 +5,39 @@ const assert = require('node:assert/strict');
 const maneviyat = require('../maneviyat');
 const penaltyJob = require('../penaltyJob');
 
-test('anket 12 seçenekten oluşur ve WhatsApp sınırını aşmaz', () => {
-  assert.equal(maneviyat.POLL_OPTIONS.length, 12);
-  assert.equal(new Set(maneviyat.POLL_OPTIONS).size, 12);
+test('anket 11 seçenekten oluşur ve WhatsApp sınırını (12) aşmaz', () => {
+  assert.equal(maneviyat.POLL_OPTIONS.length, 11);
+  assert.equal(new Set(maneviyat.POLL_OPTIONS).size, 11);
 });
 
 test('seçimler bölüm bölüm okunur, aynı bölümde en yüksek alınır', () => {
-  const parsed = maneviyat.parseSelection(['📖 Risale 20 sayfa', '📖 Risale 35 sayfa', '📗 Kuran 2 sayfa', '🤲 Cevşen 10 Bab']);
+  const parsed = maneviyat.parseSelection(
+    ['📖 Risale 5 sayfa', '📖 Risale 15 sayfa', '📗 Kuran 1 sayfa', '🤲 Cevşen 10 Bab', '📿 Tesbihat 3 vakit', '📿 Tesbihat 5 vakit'],
+    '2026-12-11'
+  );
   assert.deepEqual(
-    { risale: parsed.risale, kuran: parsed.kuran, cevsen: parsed.cevsen, targetMet: parsed.targetMet },
-    { risale: 35, kuran: 2, cevsen: 10, targetMet: true }
+    { risale: parsed.risale, kuran: parsed.kuran, cevsen: parsed.cevsen, tesbihat: parsed.tesbihat, targetMet: parsed.targetMet },
+    { risale: 15, kuran: 1, cevsen: 10, tesbihat: 5, targetMet: true }
   );
 });
 
-test('bir bölüm işaretlenmezse hedef tamam sayılmaz', () => {
-  const parsed = maneviyat.parseSelection(['📖 Risale 40+ sayfa', '📗 Kuran 3+ sayfa']);
-  assert.equal(parsed.cevsen, 0);
-  assert.equal(parsed.targetMet, false);
+test('eski anket seçenekleri hâlâ okunur', () => {
+  const parsed = maneviyat.parseSelection(['📖 Risale 40+ sayfa', '📗 Kuran 3+ sayfa', '🤲 Cevşen 30+ Bab'], '2026-12-10');
+  assert.deepEqual([parsed.risale, parsed.kuran, parsed.cevsen, parsed.recognized], [40, 3, 30, 3]);
+  assert.equal(parsed.targetMet, true, 'Tesbihat 11 Aralık öncesinde hedefe dahil değil');
+});
+
+test('bir bölüm eksikse hedef tamam sayılmaz; Tesbihat 11 Aralık itibarıyla dahil', () => {
+  assert.equal(maneviyat.parseSelection(['📖 Risale 15 sayfa', '📗 Kuran 1 sayfa'], '2026-12-10').targetMet, false);
+  const full = ['📖 Risale 15 sayfa', '📗 Kuran 1 sayfa', '🤲 Cevşen 10 Bab'];
+  assert.equal(maneviyat.parseSelection(full, '2026-12-11').targetMet, false);
+  assert.equal(maneviyat.parseSelection([...full, '📿 Tesbihat 5 vakit'], '2026-12-11').targetMet, true);
+});
+
+test('Kuran muafiyeti (quranExempt) olan üyede Kuran hedefe dahil değil', () => {
+  const selection = ['📖 Risale 15 sayfa', '🤲 Cevşen 10 Bab', '📿 Tesbihat 5 vakit'];
+  assert.equal(maneviyat.parseSelection(selection, '2026-12-11').targetMet, false);
+  assert.equal(maneviyat.parseSelection(selection, '2026-12-11', { quranExempt: true }).targetMet, true);
 });
 
 test('tanınmayan seçenekler yok sayılır', () => {
@@ -98,7 +114,7 @@ test('ceza kontrolü görsel gönderir ve aynı gün ikinci kez göndermez', asy
     users: [{ _id: userId, name: 'Ahmet', phone: '905551112233' }],
     // Pzt–Cum tam, Cmt–Paz boş → 2 günlük açık → WANTED
     readings: ['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11'].map(date => ({
-      userId, date, status: 'okudum', amount: 15, quranPages: 1, cevsenBab: 10, targetMet: true
+      userId, date, status: 'okudum', amount: 15, quranPages: 1, cevsenBab: 10, tesbihatVakit: 5, targetMet: true
     }))
   });
   const sent = [];

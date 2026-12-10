@@ -2199,7 +2199,7 @@ async function sendWhatsAppPoll(options = {}) {
   // DB'den dinamik anket şablonunu ve seçeneklerini yükle
   const rawTitle = pollTitleCustom || config.titleTemplate || '{{date}}';
   const pollTitle = getDailyPollTitle(rawTitle);
-  // Ofis Maneviyat modunda sabit, çoklu seçimli Risale/Kuran/Cevşen anketi gönderilir.
+  // Ofis Maneviyat modunda sabit, çoklu seçimli Risale/Kuran/Cevşen/Tesbihat anketi gönderilir.
   const isManeviyatPoll = config.features?.maneviyatModeEnabled === true;
   const pollOptions = isManeviyatPoll
     ? [...maneviyat.POLL_OPTIONS]

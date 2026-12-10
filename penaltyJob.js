@@ -94,7 +94,8 @@ async function computeWeeklyScores({ db, readingGroupId, day, trackingStartDate,
       day,
       statusesByDate: byUser.get(userId) || new Map(),
       trackingStartDate,
-      userCreatedDay: maneviyat.createdDayFromObjectId(userId)
+      userCreatedDay: maneviyat.createdDayFromObjectId(userId),
+      user
     });
     return { user, score, level: maneviyat.weeklyPenaltyLevel(score, thresholds) };
   });

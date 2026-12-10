@@ -1462,7 +1462,7 @@
               <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
                 <div style="min-width:0;">
                   <div style="font-size: 13px; font-weight: 600; color: #e2e8f0;">🕌 Ofis Maneviyat Anketi</div>
-                  <div style="font-size: 11px; color: var(--text-sub); margin-top: 2px;">Risale, Kuran ve Cevşen tek ankette, her bölümden bir seçimle</div>
+                  <div style="font-size: 11px; color: var(--text-sub); margin-top: 2px;">Risale, Kuran, Cevşen ve Tesbihat tek ankette, her bölümden bir seçimle</div>
                 </div>
                 <div style="display:flex;align-items:center;gap:8px;">
                   <button type="button" id="ftManeviyatGearBtn" onclick="toggleManeviyatSubSettings()"
@@ -1477,13 +1477,13 @@
               <div id="ftManeviyatSubSettings"
                 style="display:none;margin-top:10px;padding-top:10px;border-top:1px dashed rgba(255,255,255,0.1);">
                 <div style="font-size:11px;color:var(--text-sub);line-height:1.5;margin-bottom:10px;">
-                  Açıkken Anket Ayarları'ndaki seçenekler yerine sabit 12 seçenek gider: Risale 15–40+, Kuran 1–3+, Cevşen 10–30+.
-                  Günlük hedef: <b style="color:#e2e8f0;">15 sayfa Risale · 1 sayfa Kuran · 10 Bab Cevşen</b>.
+                  Açıkken Anket Ayarları'ndaki seçenekler yerine sabit 11 seçenek gider: Risale 5/10/15, Kuran 1, Cevşen 5/10, Tesbihat 1–5 vakit.
+                  Günlük hedef: <b style="color:#e2e8f0;">15 sayfa Risale · 1 sayfa Kuran · 10 Bab Cevşen · 5 vakit Tesbihat</b>.
                 </div>
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
                   <div>
                     <div style="font-size:12px;font-weight:600;color:#e2e8f0;">🚨 Ceza Sistemi (WANTED / BUSTED)</div>
-                    <div style="font-size:11px;color:var(--text-sub);margin-top:2px;">Her bölüm günde hedefi tamamlarsa 10, iki katını okursa 20 puan alır. Günde en fazla 30 sayılır, fazlası yalnızca bir önceki günün açığını kapatır. Haftalık hedef 210 puan. Pazartesi 02:05'te biten hafta değerlendirilir: en az 1 günlük açık WANTED, 2 günden fazla açık BUSTED görseli gruba gider.</div>
+                    <div style="font-size:11px;color:var(--text-sub);margin-top:2px;">Dört bölüm eşit ağırlıktadır ve hedefe oranla puan alır (ör. 10/15 sayfa Risale = bölüm puanının üçte ikisi). Hedefin üstü sayılmaz, başka güne aktarılmaz. Günlük en fazla 30 puan, haftalık hedef 210 puan. Kuran muafiyeti olan üyede Kuran puanlanmaz. Pazartesi 02:05'te biten hafta değerlendirilir: en az 1 günlük açık WANTED, 2 günden fazla açık BUSTED görseli gruba gider.</div>
                     <div id="ftPenaltyStartInfo" style="font-size:11px;color:#fcd34d;margin-top:4px;display:none;"></div>
                   </div>
                   <label class="feature-toggle">
