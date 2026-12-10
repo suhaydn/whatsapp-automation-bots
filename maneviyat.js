@@ -25,11 +25,8 @@ const CATEGORIES = Object.freeze([
     field: 'amount',
     target: 15,
     scored: true,
-    options: Object.freeze([
-      ['📖 Risale 5 sayfa', 5],
-      ['📖 Risale 10 sayfa', 10],
-      ['📖 Risale 15 sayfa', 15]
-    ]),
+    // Her sayfa ayrı seçenek: 5, 6, ..., 15 (11 seçenek, ayrı ankette tek seçim).
+    options: Object.freeze(Array.from({ length: 11 }, (_, i) => [`📖 Risale ${i + 5} sayfa`, i + 5])),
     legacyOptions: Object.freeze([
       ['📖 Risale 20 sayfa', 20],
       ['📖 Risale 25 sayfa', 25],
@@ -98,6 +95,19 @@ function scoredCategoriesFor(user = null) {
 }
 
 const POLL_OPTIONS = Object.freeze(CATEGORIES.flatMap(category => category.options.map(([label]) => label)));
+
+// Günlük iki anket gönderilir (WhatsApp anketi en fazla 12 seçenek alır):
+// 1) Risale 5–15 sayfa, tek seçim; 2) Kuran, Cevşen ve Tesbihat, çoklu seçim.
+// İki anketin oyları aynı günlük kayda birleştirilir; biri diğerinin alanlarını değiştirmez.
+const POLL_PARTS = Object.freeze([
+  Object.freeze({ key: 'risale', titleSuffix: '📖 Risale', categories: Object.freeze(['risale']), selectableCount: 1 }),
+  Object.freeze({ key: 'diger', titleSuffix: '📗 Kuran · 🤲 Cevşen · 📿 Tesbihat', categories: Object.freeze(['kuran', 'cevsen', 'tesbihat']), selectableCount: 0 })
+].map(part => Object.freeze({
+  ...part,
+  options: Object.freeze(CATEGORIES
+    .filter(category => part.categories.includes(category.key))
+    .flatMap(category => category.options.map(([label]) => label)))
+})));
 /** Yeni ve eski anketlerdeki tüm Maneviyat seçenekleri (elle açılan anketleri tanımak için). */
 const ALL_OPTIONS = Object.freeze(CATEGORIES.flatMap(category =>
   [...category.options, ...category.legacyOptions].map(([label]) => label)));
@@ -131,6 +141,22 @@ function parseSelection(selectedOptions, date = null, user = null) {
   }
   result.targetMet = isTargetMet(result, date, user);
   return result;
+}
+
+/** Anket seçeneklerinin kapsadığı bölümler (ör. yalnızca Risale anketi → ['risale']). */
+function categoriesInOptions(options) {
+  const keys = new Set();
+  for (const option of Array.isArray(options) ? options : []) {
+    const match = OPTION_LOOKUP.get(normalizeLabel(option));
+    if (match) keys.add(match.category);
+  }
+  return CATEGORIES.map(category => category.key).filter(key => keys.has(key));
+}
+
+/** Bölüm anahtarı → readingstatuses alan adı. */
+function fieldFor(categoryKey) {
+  const category = CATEGORIES.find(item => item.key === categoryKey);
+  return category ? category.field : null;
 }
 
 /** Tesbihat bu gün için puana/hedefe dahil mi? */
@@ -331,6 +357,9 @@ function weeklyPenaltyCaption({ level, name, score }) {
 module.exports = {
   POLL_MODE,
   CATEGORIES,
+  POLL_PARTS,
+  categoriesInOptions,
+  fieldFor,
   scoredCategoriesFor,
   POLL_OPTIONS,
   DEFAULT_PENALTY_THRESHOLDS,

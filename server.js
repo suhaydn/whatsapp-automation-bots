@@ -2199,52 +2199,89 @@ async function sendWhatsAppPoll(options = {}) {
   // DB'den dinamik anket şablonunu ve seçeneklerini yükle
   const rawTitle = pollTitleCustom || config.titleTemplate || '{{date}}';
   const pollTitle = getDailyPollTitle(rawTitle);
-  // Ofis Maneviyat modunda sabit, çoklu seçimli Risale/Kuran/Cevşen/Tesbihat anketi gönderilir.
+  // Ofis Maneviyat modunda iki sabit anket gönderilir: Risale 5–15 (tek seçim) ve
+  // Kuran/Cevşen/Tesbihat (çoklu seçim). Oyları aynı günlük kayda birleştirilir.
   const isManeviyatPoll = config.features?.maneviyatModeEnabled === true;
-  const pollOptions = isManeviyatPoll
-    ? [...maneviyat.POLL_OPTIONS]
-    : ((config.options && Array.isArray(config.options) && config.options.length > 0)
-      ? config.options
-      : DEFAULT_POLL_OPTIONS);
+  const pollSpecs = isManeviyatPoll
+    ? maneviyat.POLL_PARTS.map(part => ({
+      title: `${pollTitle} · ${part.titleSuffix}`,
+      options: [...part.options],
+      selectableCount: part.selectableCount
+    }))
+    : [{
+      title: pollTitle,
+      options: (config.options && Array.isArray(config.options) && config.options.length > 0)
+        ? config.options
+        : DEFAULT_POLL_OPTIONS,
+      selectableCount: 1
+    }];
 
-  if (pollOptions.length < 2 || pollOptions.length > 12) {
-    return {
-      success: false,
-      status: state.status,
-      message: `Anket seçenekleri 2 ile 12 arasında olmalıdır. (Mevcut: ${pollOptions.length})`
-    };
-  }
+  for (const spec of pollSpecs) {
+    const pollOptions = spec.options;
+    if (pollOptions.length < 2 || pollOptions.length > 12) {
+      return {
+        success: false,
+        status: state.status,
+        message: `Anket seçenekleri 2 ile 12 arasında olmalıdır. (Mevcut: ${pollOptions.length})`
+      };
+    }
 
-  // Anket seçenekleri aynı olamaz kontrolü
-  const seenPollOptions = new Set();
-  const duplicatePollOptions = [];
-  for (const opt of pollOptions) {
-    const lower = String(opt).trim().toLowerCase();
-    if (seenPollOptions.has(lower)) {
-      if (!duplicatePollOptions.includes(opt)) duplicatePollOptions.push(opt);
-    } else {
-      seenPollOptions.add(lower);
+    // Anket seçenekleri aynı olamaz kontrolü
+    const seenPollOptions = new Set();
+    const duplicatePollOptions = [];
+    for (const opt of pollOptions) {
+      const lower = String(opt).trim().toLowerCase();
+      if (seenPollOptions.has(lower)) {
+        if (!duplicatePollOptions.includes(opt)) duplicatePollOptions.push(opt);
+      } else {
+        seenPollOptions.add(lower);
+      }
+    }
+
+    if (duplicatePollOptions.length > 0) {
+      return {
+        success: false,
+        status: state.status,
+        message: `Anket seçenekleri aynı olamaz! Yinelenen seçenekler: ${duplicatePollOptions.join(', ')}`
+      };
     }
   }
 
-  if (duplicatePollOptions.length > 0) {
-    return {
-      success: false,
-      status: state.status,
-      message: `Anket seçenekleri aynı olamaz! Yinelenen seçenekler: ${duplicatePollOptions.join(', ')}`
-    };
+  const results = [];
+  for (const spec of pollSpecs) {
+    const result = await sendAndPersistPoll({
+      config,
+      targetGroupId,
+      pollTitle: spec.title,
+      pollOptions: spec.options,
+      selectableCount: spec.selectableCount,
+      pollMode: isManeviyatPoll ? maneviyat.POLL_MODE : null
+    });
+    results.push(result);
+    if (!result.success) break;
   }
+  const failed = results.find(result => !result.success);
+  if (failed) return results.length > 1 ? { ...failed, sentPolls: results.filter(r => r.success).length } : failed;
+  if (results.length === 1) return results[0];
+  return {
+    ...results[0],
+    messageIds: results.map(result => result.messageId),
+    pollTitles: results.map(result => result.pollTitle),
+    pollTitle: results.map(result => result.pollTitle).join(' + ')
+  };
+}
 
+/** Tek bir anketi gönderir ve oy takibi için veritabanına kaydeder. */
+async function sendAndPersistPoll({ config, targetGroupId, pollTitle, pollOptions, selectableCount, pollMode }) {
   try {
     const sent = await sock.sendMessage(targetGroupId, {
       poll: {
         name: pollTitle,
         values: pollOptions,
-        // 0: birden fazla seçenek işaretlenebilir (her bölümden bir tane).
-        selectableCount: isManeviyatPoll ? 0 : 1
+        // 0: birden fazla seçenek işaretlenebilir.
+        selectableCount
       }
     });
-
     const messageId = sent?.key?.id || 'GÖNDERİLDİ';
     state.lastPollSentAt = getTRDateString();
     // console.log(`🗳️ Baileys WhatsApp Anketi gönderildi (${pollTitle}) [Grup: ${targetGroupId}] -> MsgId: ${messageId}`);
@@ -2267,7 +2304,7 @@ async function sendWhatsAppPoll(options = {}) {
         options: pollOptions,
         configKey,
         readingGroupId: config.readingGroupId,
-        ...(isManeviyatPoll ? { pollMode: maneviyat.POLL_MODE } : {}),
+        ...(pollMode ? { pollMode } : {}),
         messageData: serializePollMessage(sent?.message),
         createdAt: new Date()
       };

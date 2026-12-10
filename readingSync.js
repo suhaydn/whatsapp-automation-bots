@@ -263,41 +263,92 @@ function createReadingSync({
   }
 
   /** Ofis Maneviyat anketi: Risale (amount), Kuran ve Cevşen ayrı alanlara yazılır. */
-  async function upsertManeviyatReadingStatus(readingStatuses, userId, dateStr, selectedOptions, user = null) {
-    const parsed = maneviyat.parseSelection(selectedOptions, dateStr, user);
-    // Tesbihat ankete eklendiği günden itibaren her zaman yazılır (işaretlenmediyse 0);
-    // önceki günlerde yalnızca işaretlendiyse yazılır.
-    const writeTesbihat = parsed.tesbihat > 0 || dateStr >= maneviyat.TESBIHAT_START_DATE;
-    if (!writeTesbihat) parsed.tesbihat = null;
-    const update = {
-      $set: {
-        userId,
-        date: dateStr,
-        status: 'okudum',
-        quranPages: parsed.kuran,
-        cevsenBab: parsed.cevsen,
-        targetMet: parsed.targetMet,
-        updatedAt: new Date()
-      }
-    };
+  // Maneviyat günlük iki ankete bölünmüştür (Risale / Kuran-Cevşen-Tesbihat). Bir anketin
+  // oyu yalnızca o anketin kapsadığı alanları değiştirir; diğer anketin değerleri korunur.
+  function maneviyatPollCategories(poll) {
+    const categories = maneviyat.categoriesInOptions(poll?.options);
+    return categories.length > 0 ? categories : maneviyat.CATEGORIES.map(category => category.key);
+  }
+
+  function amountsFromRecord(record) {
+    const amounts = {};
+    for (const category of maneviyat.CATEGORIES) {
+      const value = record ? record[category.field] : null;
+      amounts[category.key] = value == null ? null : Number(value) || 0;
+    }
+    return amounts;
+  }
+
+  function maneviyatRecordHasValues(amounts) {
+    return maneviyat.CATEGORIES.some(category => Number(amounts[category.key]) > 0);
+  }
+
+  async function writeManeviyatRecord(readingStatuses, userId, dateStr, amounts, user) {
+    const targetMet = maneviyat.isTargetMet(amounts, dateStr, user);
+    const set = { userId, date: dateStr, status: 'okudum', targetMet, updatedAt: new Date() };
     const unset = {};
-    if (writeTesbihat) {
-      update.$set.tesbihatVakit = parsed.tesbihat;
-    } else {
-      unset.tesbihatVakit = 1;
+    for (const category of maneviyat.CATEGORIES) {
+      const value = amounts[category.key];
+      // Risale 0 ise amount alanı hiç yazılmaz; diğer bölümlerde null = alan yok.
+      const empty = value == null || (category.field === 'amount' && !(Number(value) > 0));
+      if (empty) {
+        unset[category.field] = 1;
+      } else {
+        set[category.field] = Number(value) || 0;
+      }
     }
-    if (parsed.risale > 0) {
-      update.$set.amount = parsed.risale;
-    } else {
-      unset.amount = 1;
-    }
+    const update = { $set: set };
     if (Object.keys(unset).length) update.$unset = unset;
     await readingStatuses.findOneAndUpdate(
       { userId, date: dateStr },
       update,
       { upsert: true, returnDocument: 'after' }
     );
-    return parsed;
+    return { ...amounts, targetMet };
+  }
+
+  async function upsertManeviyatReadingStatus(readingStatuses, userId, dateStr, selectedOptions, user = null, poll = null) {
+    const parsed = maneviyat.parseSelection(selectedOptions, dateStr, user);
+    const categories = maneviyatPollCategories(poll);
+    const existing = await readingStatuses.findOne({ userId, date: dateStr });
+    const amounts = amountsFromRecord(existing);
+    for (const key of categories) {
+      amounts[key] = parsed[key];
+    }
+    // Tesbihat ankete eklendiği günden itibaren her zaman yazılır (işaretlenmediyse 0);
+    // önceki günlerde yalnızca işaretlendiyse yazılır.
+    if (categories.includes('tesbihat') && !(parsed.tesbihat > 0) && dateStr < maneviyat.TESBIHAT_START_DATE) {
+      amounts.tesbihat = null;
+    }
+    // Risale anketinde oy verilmeyen bölümler (Kuran/Cevşen) henüz yoksa 0 yazılır ki
+    // kayıt anket kaydı olarak tanınsın.
+    if (amounts.kuran == null) amounts.kuran = 0;
+    if (amounts.cevsen == null) amounts.cevsen = 0;
+    return writeManeviyatRecord(readingStatuses, userId, dateStr, amounts, user);
+  }
+
+  /** Oy geri çekildi: yalnızca o anketin alanları silinir; hiçbir değer kalmazsa kayıt silinir. */
+  async function removeManeviyatPollPart(readingStatuses, userId, dateStr, user, poll) {
+    const existing = await readingStatuses.findOne({ userId, date: dateStr });
+    if (!existing) return 'kayıt yok';
+    const categories = maneviyatPollCategories(poll);
+    const amounts = amountsFromRecord(existing);
+    for (const key of categories) amounts[key] = key === 'kuran' || key === 'cevsen' ? 0 : null;
+    if (!maneviyatRecordHasValues(amounts)) {
+      await readingStatuses.findOneAndDelete({ userId, date: dateStr });
+      return 'silindi';
+    }
+    const result = await writeManeviyatRecord(readingStatuses, userId, dateStr, amounts, user);
+    return `${categories.join('/')} kaldırıldı → ${maneviyat.formatAmounts(result)}`;
+  }
+
+  /** Oy geri çekildiğinde anket türüne göre kaydı günceller/siler; log etiketi döner. */
+  async function removePollReading(poll, readingStatuses, userId, dateStr, user = null) {
+    if (isManeviyatPoll(poll)) {
+      return removeManeviyatPollPart(readingStatuses, userId, dateStr, user, poll);
+    }
+    await readingStatuses.findOneAndDelete({ userId, date: dateStr });
+    return 'silindi';
   }
 
   const MANEVIYAT_OPTION_SET = new Set(maneviyat.ALL_OPTIONS);
@@ -311,7 +362,7 @@ function createReadingSync({
   /** Anket türüne göre doğru kayıt biçimini seçer; log etiketi döner. */
   async function upsertPollReading(poll, readingStatuses, userId, dateStr, selectedOptions, user = null) {
     if (isManeviyatPoll(poll)) {
-      const parsed = await upsertManeviyatReadingStatus(readingStatuses, userId, dateStr, selectedOptions, user);
+      const parsed = await upsertManeviyatReadingStatus(readingStatuses, userId, dateStr, selectedOptions, user, poll);
       return `${maneviyat.formatAmounts(parsed)}${parsed.targetMet ? ' ✅' : ' (eksik)'}`;
     }
     await upsertReadingStatusWithAmount(readingStatuses, userId, dateStr, selectedOptions);
@@ -577,8 +628,8 @@ function createReadingSync({
           await clearResolvedVoterLid(scopedVote, voterLid, phone);
         } else {
           // Kullanıcı oyunu geri çekmiş (selectedOptions boş) -> okuma bilgisini sil
-          await readingStatuses.findOneAndDelete({ userId, date: dateStr });
-          console.log(`🗑️ WA anket: ${user.name} ${dateStr} silindi ${targetGroupId}`);
+          const removed = await removePollReading(poll, readingStatuses, userId, dateStr, user);
+          console.log(`🗑️ WA anket: ${user.name} ${dateStr} ${removed} ${targetGroupId}`);
         }
       } else {
         console.warn(`⚠️ WA anket: ${userMatch.reason} ${phone || voterLid} ${targetGroupId}`);
@@ -613,8 +664,8 @@ function createReadingSync({
             // Lig atlama kontrolü: okuma kaydı eklendikten sonra yeni ligi kontrol et
             await checkAndQueueLeaguePromotion(user, group.groupId, group.groupName || group.groupId, dateStr);
           } else {
-            await readingStatuses.findOneAndDelete({ userId, date: dateStr });
-            console.log(`🗑️ WA anket: ${user.name} ${dateStr} silindi ${group.groupId}`);
+            const removed = await removePollReading(poll, readingStatuses, userId, dateStr, user);
+            console.log(`🗑️ WA anket: ${user.name} ${dateStr} ${removed} ${group.groupId}`);
           }
         }
       }
@@ -924,7 +975,7 @@ function createReadingSync({
     timer.unref();
     return () => clearInterval(timer);
   }
-  return { processVote, retryPending, requeueUnmatchedVotes, start };
+  return { processVote, retryPending, requeueUnmatchedVotes, start, _internal: { upsertPollReading, removePollReading } };
 }
 
 module.exports = { createReadingSync, trDate, voteLogicalDay, isVoteDateAllowed };

@@ -5,9 +5,11 @@ const assert = require('node:assert/strict');
 const maneviyat = require('../maneviyat');
 const penaltyJob = require('../penaltyJob');
 
-test('anket 11 seçenekten oluşur ve WhatsApp sınırını (12) aşmaz', () => {
-  assert.equal(maneviyat.POLL_OPTIONS.length, 11);
-  assert.equal(new Set(maneviyat.POLL_OPTIONS).size, 11);
+test('her anket WhatsApp sınırını (12) aşmaz ve seçenekler tekil', () => {
+  for (const part of maneviyat.POLL_PARTS) {
+    assert.ok(part.options.length >= 2 && part.options.length <= 12);
+  }
+  assert.equal(new Set(maneviyat.POLL_OPTIONS).size, maneviyat.POLL_OPTIONS.length);
 });
 
 test('seçimler bölüm bölüm okunur, aynı bölümde en yüksek alınır', () => {
