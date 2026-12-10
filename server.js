@@ -25,7 +25,7 @@ const {
   completeCongratulation, getReadingGroupUser,
   listReadingGroupUsersForLeaguePrefs, updateLeagueCongratulationDelivery,
   normalizeLeagueCongratulationDelivery, verifyReadingGroupAdmin,
-  listReadingGroupUsersForPhoneEdit, updateReadingGroupUserPhone, requeueUnmatchedVotes,
+  listReadingGroupUsersForPhoneEdit, updateReadingGroupUserPhone, requeueUnmatchedVotes, restoreMissingManeviyatReadings,
   updateReadingGroupUserVoterLid,
   reserveRandomReminder, releaseReminderReservation
 } = require('./db');
@@ -3945,6 +3945,37 @@ app.post('/api/group-configs/:id/penalty-check', limitSensitiveAction({ name: 'p
     });
     return res.status(result.success ? 200 : 400).json(result);
   } catch (error) {
+    return res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// Ofis Maneviyat: sitede silinen günlük kayıtları kayıtlı anket oylarından geri yükler.
+// Yalnızca hiç kaydı olmayan üye/günlere ekler; dryRun (varsayılan) hiçbir şey yazmaz.
+app.post('/api/group-configs/:id/restore-readings', limitSensitiveAction({ name: 'restore-readings', limit: 10, windowMs: 15 * 60 * 1000 }), async (req, res) => {
+  try {
+    const scope = await getAuthorizedGroupConfig(req.params.id);
+    if (!scope.success) return res.status(scope.status).json(scope);
+    if (!isDBEnabled() || !getDB()) return res.status(503).json({ success: false, message: 'Veritabanı bağlantısı aktif değil.' });
+    if (scope.groupConfig.features?.maneviyatModeEnabled !== true) {
+      return res.status(400).json({ success: false, message: 'Bu eşleşmede Maneviyat modu kapalı.' });
+    }
+    const { fromDate, toDate } = req.body || {};
+    for (const value of [fromDate, toDate]) {
+      if (value !== undefined && value !== null && value !== '' && !isValidIsoDate(value)) {
+        return res.status(400).json({ success: false, message: 'Tarih YYYY-AA-GG biçiminde olmalıdır.' });
+      }
+    }
+    const result = await restoreMissingManeviyatReadings({
+      readingGroupId: scope.groupConfig.readingGroupId,
+      groupId: scope.groupConfig.groupId,
+      configKey: getConfiguredConfigKey(),
+      fromDate: fromDate || null,
+      toDate: toDate || null,
+      dryRun: req.body?.dryRun !== false
+    });
+    return res.status(result.success ? 200 : 400).json(result);
+  } catch (error) {
+    console.error('❌ Maneviyat geri yükleme hatası:', error);
     return res.status(500).json({ success: false, error: error.message });
   }
 });

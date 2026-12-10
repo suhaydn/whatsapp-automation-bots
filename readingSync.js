@@ -523,26 +523,7 @@ function createReadingSync({
     });
   }
 
-  // Oy değişikliğini okuma durumuna (readingstatuses_<groupId>) senkronize eden fonksiyon
-  // selectedOptions dizisine bakarak karar verir:
-  //   - selectedOptions.length > 0  → "okudum" ekle
-  //   - selectedOptions.length === 0 → "okudum" sil (oy geri çekilmiş)
-  async function syncPollVoteToReadingStatus(voteDoc) {
-    if (!voteDoc || !voteDoc.pollId) return { success: false, reason: 'invalid_vote' };
-
-    // Telefon varsa önce onu, yoksa WhatsApp LID kimliğini kullan.
-    const rawPhone = voteDoc.voterPhone || '';
-    const phone = formatPhoneNumber(rawPhone);
-    const voterLid = normalizeVoterLid(voteDoc.voterLid);
-    if (!phone && !voterLid) return { success: false, reason: 'missing_identity' };
-
-    // İlgili anketi aynı bot, okuma grubu ve WhatsApp grubu kapsamında bul.
-    const pollFilter = { pollId: voteDoc.pollId };
-    if (voteDoc.configKey) pollFilter.configKey = voteDoc.configKey;
-    if (voteDoc.readingGroupId) pollFilter.readingGroupId = voteDoc.readingGroupId;
-    if (voteDoc.groupId) pollFilter.groupId = voteDoc.groupId;
-    const poll = await db.collection("polls").findOne(pollFilter);
-
+  function resolvePollDate(poll, voteDoc) {
     // Tarih tespiti öncelik sırası:
     // 1. Anket Başlığı (poll.title) -> Örn: "4 Ağustos" -> "2026-08-04"
     // 2. Anket Oluşturulma Tarihi (poll.createdAt, Date) -> TR günü "2026-08-04"
@@ -571,6 +552,30 @@ function createReadingSync({
     if (!dateStr) {
       dateStr = trDate();
     }
+    return dateStr;
+  }
+
+  // Oy değişikliğini okuma durumuna (readingstatuses_<groupId>) senkronize eden fonksiyon
+  // selectedOptions dizisine bakarak karar verir:
+  //   - selectedOptions.length > 0  → "okudum" ekle
+  //   - selectedOptions.length === 0 → "okudum" sil (oy geri çekilmiş)
+  async function syncPollVoteToReadingStatus(voteDoc) {
+    if (!voteDoc || !voteDoc.pollId) return { success: false, reason: 'invalid_vote' };
+
+    // Telefon varsa önce onu, yoksa WhatsApp LID kimliğini kullan.
+    const rawPhone = voteDoc.voterPhone || '';
+    const phone = formatPhoneNumber(rawPhone);
+    const voterLid = normalizeVoterLid(voteDoc.voterLid);
+    if (!phone && !voterLid) return { success: false, reason: 'missing_identity' };
+
+    // İlgili anketi aynı bot, okuma grubu ve WhatsApp grubu kapsamında bul.
+    const pollFilter = { pollId: voteDoc.pollId };
+    if (voteDoc.configKey) pollFilter.configKey = voteDoc.configKey;
+    if (voteDoc.readingGroupId) pollFilter.readingGroupId = voteDoc.readingGroupId;
+    if (voteDoc.groupId) pollFilter.groupId = voteDoc.groupId;
+    const poll = await db.collection("polls").findOne(pollFilter);
+
+    const dateStr = resolvePollDate(poll, voteDoc);
 
     // Sitedeki "Üyelerin Düzenleyebileceği Günler" ayarı anket oylarına da uygulanır.
     const policyGroupId = voteDoc.readingGroupId || poll?.readingGroupId;
@@ -969,13 +974,105 @@ function createReadingSync({
     return requeued;
   }
 
+  // Sitede yanlışlıkla silinen Maneviyat kayıtlarını, botun sakladığı WhatsApp anket
+  // oylarından yeniden oluşturur. Yalnızca o gün için hiç kaydı OLMAYAN üyelere kayıt
+  // ekler; var olan (elle düzeltilmiş olanlar dahil) hiçbir kayda dokunmaz.
+  // dryRun (varsayılan) hiçbir şey yazmaz, yalnızca eklenecekleri listeler.
+  async function restoreMissingManeviyatReadings({
+    readingGroupId, groupId = null, configKey = null, fromDate = null, toDate = null, dryRun = true
+  } = {}) {
+    if (!readingGroupId) return { success: false, message: 'Okuma grubu yok.' };
+    const pollFilter = { readingGroupId };
+    if (groupId) pollFilter.groupId = groupId;
+    if (configKey) pollFilter.configKey = configKey;
+    const polls = (await db.collection('polls').find(pollFilter).toArray()).filter(isManeviyatPoll);
+    const pollById = new Map(polls.map(poll => [poll.pollId, poll]));
+    if (pollById.size === 0) return { success: true, dryRun, restored: [], skippedExisting: 0, unmatched: [], unreadable: 0, lateVotes: 0 };
+
+    const voteFilter = { pollId: { $in: [...pollById.keys()] } };
+    if (configKey) voteFilter.configKey = configKey;
+    const votes = await db.collection('poll_votes').find(voteFilter).toArray();
+    votes.sort((a, b) => String(a.updatedAt || '').localeCompare(String(b.updatedAt || '')));
+
+    const group = await db.collection('usergroups').findOne({ groupId: readingGroupId }, { projection: { readingEditPolicy: 1 } });
+    const { users, readingStatuses } = getGroupCollections(readingGroupId);
+    const userCache = new Map();
+    const perDay = new Map();
+    const unmatched = new Map();
+    let unreadable = 0;
+    let lateVotes = 0;
+
+    for (const vote of votes) {
+      const poll = pollById.get(vote.pollId);
+      const dateStr = resolvePollDate(poll, vote);
+      if (fromDate && dateStr < fromDate) continue;
+      if (toDate && dateStr > toDate) continue;
+      if (!isVoteDateAllowed(dateStr, group?.readingEditPolicy, voteLogicalDay(vote))) { lateVotes += 1; continue; }
+
+      const phone = formatPhoneNumber(vote.voterPhone || '');
+      const voterLid = normalizeVoterLid(vote.voterLid);
+      const identityKey = `${phone}|${voterLid || ''}`;
+      if (!userCache.has(identityKey)) {
+        userCache.set(identityKey, (phone || voterLid) ? (await findUserByPhoneOrVoterLid(users, phone, voterLid)).user : null);
+      }
+      const user = userCache.get(identityKey);
+      if (!user) {
+        unmatched.set(identityKey, vote.pushName || phone || voterLid || '?');
+        continue;
+      }
+
+      const selected = Array.isArray(vote.selectedOptions) ? vote.selectedOptions : [];
+      const parsed = maneviyat.parseSelection(selected, dateStr, user);
+      if (selected.length > 0 && parsed.recognized === 0) unreadable += 1;
+      const key = `${user._id}|${dateStr}`;
+      if (!perDay.has(key)) perDay.set(key, { user, dateStr, amounts: {} });
+      const entry = perDay.get(key);
+      for (const category of maneviyatPollCategories(poll)) {
+        entry.amounts[category] = parsed.recognized > 0 ? parsed[category] : null;
+      }
+    }
+
+    const restored = [];
+    let skippedExisting = 0;
+    for (const { user, dateStr, amounts: raw } of perDay.values()) {
+      const amounts = {};
+      for (const category of maneviyat.CATEGORIES) amounts[category.key] = raw[category.key] ?? null;
+      if (!maneviyatRecordHasValues(amounts)) continue;
+      if (!(amounts.tesbihat > 0) && dateStr < maneviyat.TESBIHAT_START_DATE) amounts.tesbihat = null;
+      if (amounts.kuran == null) amounts.kuran = 0;
+      if (amounts.cevsen == null) amounts.cevsen = 0;
+      const userId = user._id.toString();
+      const existing = await readingStatuses.findOne({ userId, date: dateStr }, { projection: { _id: 1 } });
+      if (existing) { skippedExisting += 1; continue; }
+
+      const targetMet = maneviyat.isTargetMet(amounts, dateStr, user);
+      const doc = { userId, date: dateStr, status: 'okudum', targetMet, updatedAt: new Date(), restoredFromPollAt: new Date() };
+      for (const category of maneviyat.CATEGORIES) {
+        const value = amounts[category.key];
+        const empty = value == null || (category.field === 'amount' && !(Number(value) > 0));
+        if (!empty) doc[category.field] = Number(value) || 0;
+      }
+      let written = false;
+      if (!dryRun) {
+        // $setOnInsert: bu arada biri kayıt eklediyse ona dokunulmaz.
+        const result = await readingStatuses.updateOne({ userId, date: dateStr }, { $setOnInsert: doc }, { upsert: true });
+        written = Boolean(result.upsertedCount);
+        if (!written) { skippedExisting += 1; continue; }
+      }
+      restored.push({ name: user.name, userId, date: dateStr, label: maneviyat.formatAmounts({ ...amounts, targetMet }), written });
+    }
+    restored.sort((a, b) => a.date.localeCompare(b.date) || String(a.name).localeCompare(String(b.name), 'tr'));
+    if (!dryRun) console.log(`♻️ Maneviyat geri yükleme: ${restored.length} kayıt eklendi, ${skippedExisting} mevcut kayda dokunulmadı (${readingGroupId})`);
+    return { success: true, dryRun, restored, skippedExisting, unmatched: [...unmatched.values()], unreadable, lateVotes };
+  }
+
   function start() {
     void retryPending().then(() => requeueUnmatchedVotes());
     const timer = setInterval(retryPending, 10000);
     timer.unref();
     return () => clearInterval(timer);
   }
-  return { processVote, retryPending, requeueUnmatchedVotes, start, _internal: { upsertPollReading, removePollReading } };
+  return { processVote, retryPending, requeueUnmatchedVotes, restoreMissingManeviyatReadings, start, _internal: { upsertPollReading, removePollReading } };
 }
 
 module.exports = { createReadingSync, trDate, voteLogicalDay, isVoteDateAllowed };

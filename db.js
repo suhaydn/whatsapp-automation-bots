@@ -20,6 +20,11 @@ async function requeueUnmatchedVotes(options) {
   return readingSync.requeueUnmatchedVotes(options);
 }
 
+async function restoreMissingManeviyatReadings(options) {
+  if (!readingSync) return { success: false, message: 'Senkronizasyon hazır değil.' };
+  return readingSync.restoreMissingManeviyatReadings(options);
+}
+
 async function syncSavedVote(collection, filter) {
   if (!readingSync) {
     return { status: 'pending', reason: 'sync_not_ready' };
@@ -2180,6 +2185,7 @@ async function releaseReminderReservation(configKey, groupId, reminderId) {
 
 module.exports = {
   requeueUnmatchedVotes,
+  restoreMissingManeviyatReadings,
   setPromotionHandler,
   connectDB,
   isDBEnabled,
